@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "20261227_expected_points_without_xmins"
+revision = "20261227_pts_no_xmins"
 down_revision = "20261227_xmins_overrides"
 branch_labels = None
 depends_on = None
