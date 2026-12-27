@@ -33,6 +33,9 @@ def sync_player_prices(db: Session):
         )
         return {}
     prices = {int(element["id"]): int(element["now_cost"]) for element in elements}
+    web_names = {
+        int(element["id"]): element.get("web_name") or None for element in elements
+    }
     start_prices = {}
     for element in elements:
         try:
@@ -55,6 +58,7 @@ def sync_player_prices(db: Session):
 
     for player in players:
         player.price = prices[player.id]
+        player.web_name = web_names[player.id]
     db.commit()
     return start_prices
 

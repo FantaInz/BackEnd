@@ -33,11 +33,13 @@ def update_or_create_squad(squad_id,user:User, db: Session):
 
     members = squadResponse["picks"]
     squad.players = []
+    pick_positions = {}
     for member in members:
         if member["position"]!= 16:
             player = db.execute(select(Player).filter(Player.id == member["element"]))
             player = player.scalars().first()
             squad.players.append(player)
+            pick_positions[player.id] = member["position"]
 
 
     transfersResponse = requests.get(baseUrl + "entry/" + str(squad_id) + "/transfers/").json()
@@ -57,6 +59,7 @@ def update_or_create_squad(squad_id,user:User, db: Session):
     db.commit()
     db.refresh(user)
     db.refresh(squad)
+    squad.pick_positions = pick_positions
     return squad
 
 

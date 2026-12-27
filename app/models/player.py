@@ -11,6 +11,7 @@ class Player(Base):
     __tablename__ = 'players'
     id:Mapped[int]= mapped_column(Integer,primary_key=True, autoincrement=True,nullable=False)
     name:str=Column(String,nullable=False)
+    web_name:str|None=Column(String,nullable=True)
     team_id:Mapped[int]=mapped_column(ForeignKey('teams.id'))
     team:Mapped["Team"]=relationship(lazy="selectin")
     position:int=Column(Integer,nullable=False)

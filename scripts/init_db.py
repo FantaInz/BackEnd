@@ -62,6 +62,7 @@ def load_fpl_data() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             {
                 "id": int(element["id"]),
                 "name": f"{element['first_name']} {element['second_name']}",
+                "web_name": element.get("web_name") or None,
                 "team_id": int(element["team"]),
                 "position": int(element["element_type"]),
                 "price": int(element["now_cost"]),
@@ -82,6 +83,9 @@ def main() -> None:
     try:
         Base.metadata.create_all(engine)
         with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE players ADD COLUMN IF NOT EXISTS web_name VARCHAR"
+            )
             team_insert = insert(Team).values(teams)
             connection.execute(
                 team_insert.on_conflict_do_update(
@@ -96,6 +100,7 @@ def main() -> None:
                     index_elements=[Player.id],
                     set_={
                         "name": player_insert.excluded.name,
+                        "web_name": player_insert.excluded.web_name,
                         "team_id": player_insert.excluded.team_id,
                         "position": player_insert.excluded.position,
                         "price": player_insert.excluded.price,

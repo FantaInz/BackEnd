@@ -12,7 +12,9 @@ position_dict={
 class PlayerSchema(BaseModel):
     id: int|None =None
     name: str|None =None
+    webName: str|None =None
     position: str|None =None
+    pickPosition: int|None =None
     price : int|None =None
     team :TeamSchema|None =None
     points: list[int]|None =None
@@ -23,6 +25,7 @@ class PlayerSchema(BaseModel):
         return PlayerSchema(
             id=model.id,
             name=model.name,
+            webName=(model.web_name or "").strip() or model.name,
             position=position_dict[model.position],
             price=model.price,
             points=model.points,
