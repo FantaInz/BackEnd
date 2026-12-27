@@ -86,6 +86,10 @@ def main() -> None:
             connection.exec_driver_sql(
                 "ALTER TABLE players ADD COLUMN IF NOT EXISTS web_name VARCHAR"
             )
+            connection.exec_driver_sql(
+                'ALTER TABLE "futureSquads" '
+                "ADD COLUMN IF NOT EXISTS active_chip VARCHAR"
+            )
             team_insert = insert(Team).values(teams)
             connection.execute(
                 team_insert.on_conflict_do_update(

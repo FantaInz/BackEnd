@@ -7,6 +7,7 @@ class FutureSquadSchema(BaseModel):
     plan_id: int | None = None
     gameweek: int | None = None
     estimated_points: Decimal | None = None
+    active_chip: str | None = None
     team: list[PlayerSchema] | None = None
     subs: list[PlayerSchema] | None = None
     captain: PlayerSchema | None = None
@@ -17,6 +18,7 @@ class FutureSquadSchema(BaseModel):
             plan_id=model.plan_id,
             gameweek=model.gameweek,
             estimated_points=model.estimatedPoints,
+            active_chip=model.active_chip,
             team=[PlayerSchema.from_model(player) for player in model.team],
             subs=[PlayerSchema.from_model(player) for player in model.subs],
             captain=PlayerSchema.from_model(model.captain)

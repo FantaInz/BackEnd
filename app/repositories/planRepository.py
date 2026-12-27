@@ -35,7 +35,8 @@ def save_plan(db: Session, plan: PlanSchema,user:User):
         future_squad_model = FutureSquad(
             plan_id=plan_model.id,
             gameweek=future_squad.gameweek,
-            estimatedPoints=future_squad.estimated_points
+            estimatedPoints=future_squad.estimated_points,
+            active_chip=future_squad.active_chip,
         )
         for player in future_squad.team:
             player_model=db.execute(select(Player).filter(Player.id==player.id)).scalars().first()

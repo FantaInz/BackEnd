@@ -5,8 +5,19 @@ import sys
 
 from app.services.algorithm.utils import get_decision_array
 
+
 class Solver:
-    def __init__(self,df,current_squad,playerNum,budget,freeTransfers,weeks,currentWeek):
+    def __init__(
+        self,
+        df,
+        current_squad,
+        playerNum,
+        budget,
+        freeTransfers,
+        weeks,
+        currentWeek,
+        planned_chips=None,
+    ):
         self.df=df
         self.current_squad=current_squad
         self.playerNum=playerNum
@@ -17,6 +28,8 @@ class Solver:
         self.pl_teams = df.team_id.unique()
         self.weeks=weeks
         self.currentWeek=currentWeek
+        self.planned_chips = planned_chips or {}
+        self.expected_points = None
 
     def create_transfer_decision_arrays(self):
         free_in = get_decision_array("free_in", self.playerNum, self.weeks)
@@ -100,9 +113,25 @@ class Solver:
             .apply(pd.to_numeric, downcast="float").iloc[:,
             week].tolist())
 
-    def add_objective(self, captain, team, paid_in,subs,expected_points):
-        penalty = sum(paid_in) * 4
-        curr_obj=sum(team * expected_points) + sum(captain * expected_points) - penalty
+    def add_objective(
+        self,
+        captain,
+        team,
+        paid_in,
+        subs,
+        expected_points,
+        bench_boost=False,
+        triple_captain=False,
+        hit_penalty=4,
+    ):
+        scoring_team = team + subs if bench_boost else team
+        captain_bonus = 2 if triple_captain else 1
+        penalty = sum(paid_in) * hit_penalty
+        curr_obj = (
+            sum(scoring_team * expected_points)
+            + captain_bonus * sum(captain * expected_points)
+            - penalty
+        )
         return curr_obj
 
     def add_custom_constrains(self,model,squad,must_have,cant_have):
@@ -111,7 +140,12 @@ class Solver:
         for player_id in cant_have:
             model+=squad[player_id]==0
 
-    def add_free_transfer_constrains(self,model,free,cumFree,week):
+    def add_free_transfer_constrains(
+        self, model, free, cumFree, week, preserve_free_transfers=False
+    ):
+        if preserve_free_transfers:
+            model += sum(free) == 0
+            return cumFree
         max_free=self.freeTransfers+week
         model+=sum(free)<=5
         model+=sum(free)+cumFree<=max_free
@@ -130,6 +164,10 @@ class Solver:
         squad_all=[]
         cumFreeTransfers=0
         for week in range(self.weeks):
+            gameweek = self.currentWeek + week + 1
+            chip = self.planned_chips.get(gameweek)
+            base_squad = current_squad
+            base_budget = budget
             transfer_in =transfer_in_all[week]
             free_in =free_in_all[week]
             transfer_out =transfer_out_all[week]
@@ -148,14 +186,34 @@ class Solver:
             new_budget=self.add_transfer_constrains(model,free_in,transfer_out,transfer_in,budget,week)
             expected_points = self.extract_expected_points(week+self.currentWeek)
             self.add_positions_and_pl_teams_constrains(model,squad,subs,team,captain,week)
-            cumFreeTransfers = self.add_free_transfer_constrains(model, free_in, cumFreeTransfers, week)
-            cum_obj+=self.add_objective(captain, team, paid_in,subs,expected_points)
+            cumFreeTransfers = self.add_free_transfer_constrains(
+                model,
+                free_in,
+                cumFreeTransfers,
+                week,
+                preserve_free_transfers=chip in ("wildcard", "freehit"),
+            )
+            cum_obj+=self.add_objective(
+                captain,
+                team,
+                paid_in,
+                subs,
+                expected_points,
+                bench_boost=chip == "bboost",
+                triple_captain=chip == "3xc",
+                hit_penalty=0 if chip in ("wildcard", "freehit") else 4,
+            )
 
-            current_squad=squad
-            budget=new_budget
+            if chip == "freehit":
+                current_squad = base_squad
+                budget = base_budget
+            else:
+                current_squad=squad
+                budget=new_budget
 
         model+=cum_obj,"Objective"
         status=model.solve(pulp.PULP_CBC_CMD())
+        self.expected_points = pulp.value(cum_obj)
         return status,transfer_in_all,transfer_out_all,captain_all,subs_all,team_all,squad_all,free_in_all
 
     def add_team_cost_constrain(self,model,squad,subs):

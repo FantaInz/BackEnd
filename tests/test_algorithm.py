@@ -380,3 +380,149 @@ def test_alg_unobtainable_constrain_will_break_solution():
     assert status == -1
 
 
+def test_bboost_counts_points_from_the_bench():
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    df = create_players_dataframe(players, squad)
+    current_squad = encode_squad(len(players), squad)
+    solver = Solver(
+        df, current_squad, len(players), 100, 1, 1, 0, {1: "bboost"}
+    )
+
+    status, _, _, captains, _, team, squads, _ = solver.solve()
+
+    expected_points = solver.extract_expected_points(0)
+    starters_points = sum(
+        team[0][i].value() * expected_points[i] for i in range(15)
+    )
+    squad_points = sum(
+        squads[0][i].value() * expected_points[i] for i in range(15)
+    )
+    captain_points = sum(
+        captains[0][i].value() * expected_points[i] for i in range(15)
+    )
+    assert status == 1
+    assert sum(squads[0][i].value() - team[0][i].value() for i in range(15)) == 4
+    assert solver.expected_points == squad_points + captain_points
+    assert solver.expected_points > starters_points + 1
+
+
+def test_triple_captain_uses_three_times_captain_points():
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    players[0].expectedPoints = [Decimal(10), Decimal(10)]
+    df = create_players_dataframe(players, squad)
+    current_squad = encode_squad(len(players), squad)
+    solver = Solver(
+        df, current_squad, len(players), 100, 1, 1, 0, {1: "3xc"}
+    )
+
+    status, _, _, captains, _, teams, _, _ = solver.solve()
+
+    expected_points = solver.extract_expected_points(0)
+    team_points = sum(teams[0][i].value() * expected_points[i] for i in range(15))
+    captain_points = sum(
+        captains[0][i].value() * expected_points[i] for i in range(15)
+    )
+    assert status == 1
+    assert captain_points == 10
+    assert solver.expected_points == team_points + 2 * captain_points
+
+
+def test_wildcard_waives_hits_for_five_transfers():
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    replacements = [
+        (1, 1),
+        (2, 2),
+        (2, 2),
+        (3, 3),
+        (4, 4),
+    ]
+    for player_id, (position, team_id) in enumerate(replacements, start=16):
+        players.append(
+            Player(
+                id=player_id,
+                name=f"replacement-{player_id}",
+                position=position,
+                price=5,
+                points=[0],
+                expectedPoints=[Decimal(1), Decimal(1)],
+                team_id=team_id + 5,
+                availability=1,
+            )
+        )
+    df = create_players_dataframe(players, squad)
+    current_squad = encode_squad(len(players), squad)
+    solver = Solver(
+        df, current_squad, len(players), 100, 1, 1, 0, {1: "wildcard"}
+    )
+
+    status, transfers_in, _, captains, _, teams, _, free_in = solver.solve(
+        must_have=[15, 16, 17, 18, 19],
+        cant_have=[0, 2, 3, 7, 12],
+    )
+
+    assert status == 1
+    assert sum(variable.value() for variable in transfers_in[0]) == 5
+    assert sum(variable.value() for variable in free_in[0]) == 0
+    assert solver.expected_points == (
+        sum(
+            teams[0][i].value() * solver.extract_expected_points(0)[i]
+            for i in range(len(players))
+        )
+        + sum(
+            captains[0][i].value() * solver.extract_expected_points(0)[i]
+            for i in range(len(players))
+        )
+    )
+
+
+def test_freehit_restores_the_previous_squad_next_week():
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    for player in players:
+        player.expectedPoints = [Decimal(1), Decimal(100)]
+    players.append(
+        Player(
+            id=16,
+            name="freehit-target",
+            position=4,
+            price=5,
+            points=[0],
+            expectedPoints=[Decimal(20), Decimal(0)],
+            team_id=6,
+            availability=1,
+        )
+    )
+    df = create_players_dataframe(players, squad)
+    current_squad = encode_squad(len(players), squad)
+    solver = Solver(
+        df, current_squad, len(players), 100, 0, 2, 0, {1: "freehit"}
+    )
+
+    status, transfers_in, _, captains, _, teams, squads, _ = solver.solve()
+
+    assert status == 1
+    assert squads[0][15].value() == 1
+    assert all(squads[1][player_id - 1].value() == 1 for player_id in range(1, 16))
+    assert squads[1][15].value() == 0
+    assert sum(variable.value() for variable in transfers_in[0]) >= 1
+    no_hit_score = sum(
+        sum(
+            teams[week][i].value() * solver.extract_expected_points(week)[i]
+            for i in range(len(players))
+        )
+        + sum(
+            captains[week][i].value() * solver.extract_expected_points(week)[i]
+            for i in range(len(players))
+        )
+        for week in range(2)
+    )
+    assert solver.expected_points == no_hit_score
+
+

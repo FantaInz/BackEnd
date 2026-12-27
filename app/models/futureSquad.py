@@ -23,6 +23,7 @@ class FutureSquad(Base):
     plan_id:Mapped[int]=mapped_column(ForeignKey('plans.id'))
     gameweek:int=Column(Integer,nullable=False)
     estimatedPoints:Decimal=Column(DECIMAL(4,2),nullable=False)
+    active_chip:str|None=Column(String,nullable=True)
     team: Mapped[list["Player"]] = relationship(secondary=futureSquad_team_association, lazy="selectin")
     subs: Mapped[list["Player"]] = relationship(secondary=futureSquad_subs_association, lazy="selectin")
     captain_id:Mapped[int]=mapped_column(ForeignKey('players.id'))

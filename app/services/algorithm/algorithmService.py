@@ -9,11 +9,22 @@ from app.models.squad import Squad,Player
 from fastapi import HTTPException
 from app.services.algorithm.utils import encode_squad,create_players_dataframe,decode_decision_array
 from app.services.algorithm.solver import Solver
-from app.views.optimizerConstrains import OptimizerConstrains
+from app.views.optimizerConstrains import (
+    ChipRecommendation,
+    ChipRecommendationRequest,
+    ChipRecommendations,
+    OptimizerConstrains,
+)
 from app.views.futureSquad import FutureSquadSchema
 from app.views.futureTransfer import FutureTransferSchema
 from app.views.player import PlayerSchema
 from decimal import Decimal
+from app.services.chips import (
+    CHIP_NAMES,
+    calculate_chip_status,
+    get_used_chips,
+    validate_planned_chips,
+)
 from app.repositories.playerRepository import (
     get_wildcard_purchase_prices,
     sync_player_prices,
@@ -34,6 +45,48 @@ def get_dream_team(db:Session,week):
     return decode_future_squad(db,team,captain,subs,playersNum,-1,week)
 
 def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
+    squad_obj, _, players_num, df, current_squad = _prepare_optimization(
+        constrains, db, user
+    )
+    first_gameweek = squad_obj.lastUpdate + 1
+    last_gameweek = squad_obj.lastUpdate + constrains.weeks
+    if any(
+        gameweek < first_gameweek or gameweek > last_gameweek
+        for gameweek in constrains.planned_chips
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Planned chips must fall within the optimization horizon",
+        )
+    if constrains.planned_chips:
+        try:
+            used_chips = get_used_chips(squad_obj.id)
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            raise HTTPException(
+                status_code=503, detail="Unable to retrieve FPL chip history"
+            ) from error
+        try:
+            validate_planned_chips(constrains.planned_chips, used_chips)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    _, plan = _solve_prepared(
+        constrains,
+        squad_obj,
+        players_num,
+        df,
+        current_squad,
+        constrains.planned_chips,
+        db,
+    )
+    for future_squad in plan.squads:
+        future_squad.active_chip = constrains.planned_chips.get(
+            future_squad.gameweek
+        )
+    return plan
+
+
+def _prepare_optimization(constrains, db, user):
     squad_id=user.squad_id
     if squad_id is None:
         raise HTTPException(status_code=404,detail="User has no squad")
@@ -61,16 +114,129 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
         start_prices,
         wildcard_purchase_prices,
     )
-    playersNum=len(players)
-    current_squad=encode_squad(playersNum,squad_obj)
-    solver=Solver(df,current_squad,len(players),squad_obj.transferBudget,squad_obj.freeTransfers,constrains.weeks,
-                  squad_obj.lastUpdate)
+    players_num=len(players)
+    current_squad=encode_squad(players_num,squad_obj)
+    return squad_obj, players, players_num, df, current_squad
+
+
+def _solve_prepared(
+    constrains,
+    squad_obj,
+    players_num,
+    df,
+    current_squad,
+    planned_chips,
+    db,
+):
+    solver=Solver(
+        df,
+        current_squad,
+        players_num,
+        squad_obj.transferBudget,
+        squad_obj.freeTransfers,
+        constrains.weeks,
+        squad_obj.lastUpdate,
+        planned_chips,
+    )
     status, transfer_in, transfer_out, captain, subs, team, squad, free = (
-        solver.solve(constrains.must_have,constrains.cant_have))
+        solver.solve(constrains.must_have,constrains.cant_have)
+    )
     if status!=1:
         raise HTTPException(status_code=500,detail="Optimization failed, probably due to unfeasible constraints")
-    return get_planSchema(db,squad_obj,team,transfer_in,transfer_out,captain,subs,constrains.weeks,playersNum,
-                          squad_obj.lastUpdate)
+    plan = get_planSchema(
+        db,
+        squad_obj,
+        team,
+        transfer_in,
+        transfer_out,
+        captain,
+        subs,
+        constrains.weeks,
+        players_num,
+        squad_obj.lastUpdate,
+    )
+    return solver, plan
+
+
+def recommend_chips(
+    constrains: ChipRecommendationRequest,
+    db: Session,
+    user: User,
+    current_gw: int,
+    used_chips,
+) -> ChipRecommendations:
+    squad_obj, _, players_num, df, current_squad = _prepare_optimization(
+        constrains, db, user
+    )
+    first_gameweek = squad_obj.lastUpdate + 1
+    if first_gameweek + constrains.weeks - 1 > 38:
+        raise HTTPException(
+            status_code=422,
+            detail="Recommendation horizon must end by gameweek 38",
+        )
+    baseline_solver, _ = _solve_prepared(
+        constrains, squad_obj, players_num, df, current_squad, {}, db
+    )
+    if baseline_solver.expected_points is None:
+        raise HTTPException(status_code=500, detail="Optimization did not return a score")
+
+    chip_status = calculate_chip_status(current_gw, used_chips)
+    baseline_points = float(baseline_solver.expected_points)
+    recommendations = []
+
+    for week_offset in range(constrains.weeks):
+        gameweek = first_gameweek + week_offset
+        if not 1 <= gameweek <= 38:
+            continue
+        for chip in CHIP_NAMES:
+            available_key = (
+                "available_first_half" if gameweek <= 19 else "available_second_half"
+            )
+            if not chip_status[chip][available_key]:
+                continue
+            try:
+                validate_planned_chips({gameweek: chip}, used_chips)
+            except ValueError:
+                continue
+
+            solver, _ = _solve_prepared(
+                constrains,
+                squad_obj,
+                players_num,
+                df,
+                current_squad,
+                {gameweek: chip},
+                db,
+            )
+            if solver.expected_points is None:
+                raise HTTPException(
+                    status_code=500, detail="Optimization did not return a score"
+                )
+            points = float(solver.expected_points)
+            recommendations.append(
+                ChipRecommendation(
+                    chip=chip,
+                    gameweek=gameweek,
+                    expected_points=points,
+                    gain_vs_baseline=points - baseline_points,
+                )
+            )
+
+    recommendations.sort(
+        key=lambda recommendation: (
+            -recommendation.gain_vs_baseline,
+            recommendation.gameweek,
+            recommendation.chip,
+        )
+    )
+    best_by_chip = {}
+    for recommendation in recommendations:
+        best_by_chip.setdefault(recommendation.chip, recommendation)
+    return ChipRecommendations(
+        baseline_expected_points=baseline_points,
+        recommendations=recommendations,
+        best_by_chip=best_by_chip,
+    )
 
 
 def decode_future_squad(db,team,captain,subs,playerNum,week,currentWeek):

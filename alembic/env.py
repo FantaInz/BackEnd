@@ -1,13 +1,17 @@
 import asyncio
 from logging.config import fileConfig
+from pathlib import Path
 
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy import engine_from_config
 from alembic import context
+from dotenv import load_dotenv
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from app.models import player, squad, team, user,transfer
 from app.models import plan
