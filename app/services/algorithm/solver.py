@@ -30,10 +30,16 @@ class Solver:
         return  captain, subs
 
     def add_transfer_constrains(self,model,free_in, transfer_out, transfer_in, budget_now,week):
-        in_cost = sum(transfer_in * self.df.buy_price.tolist())
-        out_cost = sum(transfer_out * self.df.sell_price.tolist())
+        in_cost = pulp.lpSum(
+            transfer_in[index] * int(self.df.buy_price.iloc[index])
+            for index in range(self.playerNum)
+        )
+        out_cost = pulp.lpSum(
+            transfer_out[index] * int(self.df.sell_price.iloc[index])
+            for index in range(self.playerNum)
+        )
         budget_next_week = budget_now + out_cost - in_cost
-        model += budget_next_week >= 0
+        model += in_cost <= budget_now + out_cost
         return budget_next_week
 
     def _get_pos_limits(self,pos):

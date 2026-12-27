@@ -2,9 +2,9 @@
 from app.models.player import Player
 from app.models.squad import Squad
 from decimal import Decimal
-from tests.fixtures import create_and_delete_database
 from app.services.algorithm.utils import create_players_dataframe,encode_squad
 from app.services.algorithm.solver import Solver
+from app.models.transfer import Transfer
 def dummy_data_init():
     players = []
     player = Player(id=1, name="sth", position=1, price=5, points=[1, 2, 3, 4, 5],
@@ -132,6 +132,117 @@ def test_alg_wont_go_over_budget():
     assert status == 1
     assert transfer_in[0][15].value() == 0
     assert squad[0][15].value() == 0
+
+def test_solver_transfer_spend_never_exceeds_bank_to_one_tenth():
+    squad=Squad()
+    squad.players=dummy_data_init()
+    for player in squad.players:
+        player.price=50
+    squad.transfers=[
+        Transfer(gameWeek=0,inPlayerId=player_id,outPlayerId=1,inPlayerPrice=50,outPlayerPrice=50)
+        for player_id in (3,4,5)
+    ]
+    players=dummy_data_init()
+    for player in players:
+        player.price=50
+        player.expectedPoints=[Decimal(0),Decimal(0)]
+    for player_id in range(16,19):
+        players.append(Player(id=player_id,name=f"expensive-{player_id}",position=2,price=51,
+                              points=[1,2,3,4,5],expectedPoints=[Decimal(10),Decimal(10)],
+                              team_id=player_id-9,availability=1))
+
+    df=create_players_dataframe(players,squad)
+    current_squad=encode_squad(len(players),squad)
+    bank=2
+    solver=Solver(df,current_squad,len(players),bank,3,1,0)
+    status,transfer_in,transfer_out,*_=solver.solve()
+
+    cost_in=sum(
+        round(decision.value())*price
+        for decision,price in zip(transfer_in[0],df.buy_price)
+    )
+    sell_out=sum(
+        round(decision.value())*price
+        for decision,price in zip(transfer_out[0],df.sell_price)
+    )
+    assert status==1
+    assert cost_in-sell_out<=bank
+    assert cost_in-sell_out==2
+    assert sum(round(decision.value()) for decision in transfer_in[0][15:18])==2
+
+
+def test_solver_rejects_three_transfers_over_budget_with_tavernier_sell_price():
+    current_ids=list(range(1,16))
+    positions={
+        2:1,3:1,
+        4:2,5:2,6:2,7:2,8:2,
+        1:3,9:3,10:3,11:3,12:3,
+        13:4,14:4,15:4,
+    }
+    players=[
+        Player(
+            id=player_id,
+            name="Tavernier" if player_id==1 else f"player-{player_id}",
+            position=positions[player_id],
+            price=67 if player_id==1 else 91 if player_id==14 else 66 if player_id==15 else 50,
+            points=[0],
+            expectedPoints=[Decimal(0)],
+            team_id=player_id,
+            availability=1,
+        )
+        for player_id in current_ids
+    ]
+    players.extend([
+        Player(id=16,name="Calvert-Lewin",position=4,price=65,points=[0],
+               expectedPoints=[Decimal(100)],team_id=20,availability=1),
+        Player(id=17,name="B.Fernandes",position=3,price=117,points=[0],
+               expectedPoints=[Decimal(100)],team_id=21,availability=1),
+        Player(id=18,name="Walle Egeli",position=4,price=43,points=[0],
+               expectedPoints=[Decimal(100)],team_id=22,availability=1),
+    ])
+    squad=Squad()
+    squad.players=players[:15]
+    squad.transfers=[
+        Transfer(gameWeek=9,inPlayerId=14,outPlayerId=13,
+                 inPlayerPrice=91,outPlayerPrice=50),
+        Transfer(gameWeek=13,inPlayerId=15,outPlayerId=13,
+                 inPlayerPrice=67,outPlayerPrice=60),
+    ]
+    start_prices={player.id:player.price for player in squad.players}
+    start_prices[1]=60
+
+    df=create_players_dataframe(
+        players,
+        squad,
+        start_prices=start_prices,
+    )
+    current_squad=encode_squad(len(players),squad)
+    solver=Solver(df,current_squad,len(players),2,3,1,0)
+    status,transfer_in,transfer_out,*_=solver.solve()
+
+    expected_sell_prices={1:63,14:91,15:66}
+    assert {
+        player_id:int(df.loc[df.id==player_id,"sell_price"].iloc[0])
+        for player_id in expected_sell_prices
+    }==expected_sell_prices
+    assert sum((65,117,43))==225
+    assert sum(expected_sell_prices.values())==220
+    selected_targets=sum(
+        round(transfer_in[0][player_id-1].value())
+        for player_id in (16,17,18)
+    )
+    assert status==1
+    assert selected_targets==2
+    assert round(transfer_in[0][15].value())==0 or \
+        round(transfer_in[0][16].value())==0 or \
+        round(transfer_in[0][17].value())==0
+    assert sum(
+        round(decision.value())*price
+        for decision,price in zip(transfer_in[0],df.buy_price)
+    ) - sum(
+        round(decision.value())*price
+        for decision,price in zip(transfer_out[0],df.sell_price)
+    )<=2
 
 def test_alg_max_over_many_weeks():
     squad = Squad()

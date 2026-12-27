@@ -14,6 +14,10 @@ from app.views.futureSquad import FutureSquadSchema
 from app.views.futureTransfer import FutureTransferSchema
 from app.views.player import PlayerSchema
 from decimal import Decimal
+from app.repositories.playerRepository import (
+    get_wildcard_purchase_prices,
+    sync_player_prices,
+)
 
 def get_dream_team(db:Session,week):
     result = db.execute(select(Player).order_by(Player.id))
@@ -36,9 +40,27 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
 
     result = db.execute(select(Squad).filter(Squad.id == squad_id))
     squad_obj = result.scalars().first()
+    start_prices = sync_player_prices(db)
     result=db.execute(select(Player).order_by(Player.id))
     players=result.scalars().all()
-    df=create_players_dataframe(players,squad_obj)
+    current_players = {player.id: player for player in squad_obj.players}
+    for player_id, sell_price in constrains.sell_prices.items():
+        player = current_players.get(player_id)
+        if player is None or sell_price > player.price:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid selling price for current squad player {player_id}",
+            )
+    wildcard_purchase_prices = get_wildcard_purchase_prices(
+        squad_obj, set(constrains.sell_prices)
+    )
+    df=create_players_dataframe(
+        players,
+        squad_obj,
+        constrains.sell_prices,
+        start_prices,
+        wildcard_purchase_prices,
+    )
     playersNum=len(players)
     current_squad=encode_squad(playersNum,squad_obj)
     solver=Solver(df,current_squad,len(players),squad_obj.transferBudget,squad_obj.freeTransfers,constrains.weeks,
