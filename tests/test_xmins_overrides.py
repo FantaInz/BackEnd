@@ -10,10 +10,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.controllers.auth.common import get_current_user
-from app.controllers import planController, playerController
+from app.controllers import planController, playerController, squadController
 from app.controllers.xminsOverrideController import router
 from app.models.xminsOverride import XMinsOverride
 from app.models.player import Player
+from app.models.squad import Squad
 from app.models.team import Team
 from app.repositories import xminsOverrideRepository
 from app.services import chips as chips_service
@@ -80,6 +81,29 @@ def test_repository_upsert_read_delete_and_clear(db_session):
             db_session, 6
         )
     ] == [12]
+
+
+def test_all_gameweeks_override_remains_active_after_its_gameweek(db_session):
+    original = xminsOverrideRepository.upsert_override(
+        db_session, 10, 5, 90, "all_gws", None
+    )
+
+    assert xminsOverrideRepository.get_overrides_for_gameweek(db_session, 5) == [
+        original
+    ]
+    assert xminsOverrideRepository.get_overrides_for_gameweek(db_session, 6) == [
+        original
+    ]
+
+    later = xminsOverrideRepository.upsert_override(
+        db_session, 10, 6, 0, "next_gw", None
+    )
+    assert xminsOverrideRepository.get_overrides_for_gameweek(db_session, 6) == [
+        later
+    ]
+    assert xminsOverrideRepository.get_overrides_for_gameweek(db_session, 7) == [
+        original
+    ]
 
 
 @pytest.mark.parametrize("minutes", [-0.1, 90.1])
@@ -240,33 +264,35 @@ def test_admin_override_endpoints_support_upsert_list_delete_and_clear(
 def test_predictions_endpoint_returns_adjusted_points_and_override_flag(
     db_session, monkeypatch
 ):
+    base_points = [0.0] * 17 + [0.44, 0.43, 0.44, 0.45, 0.44]
+    points_without_xmins = [0.0] * 17 + [4.22, 4.29, 4.23, 4.49, 4.19]
     player = Player(
-        id=10,
+        id=165,
         name="Returning Player",
         web_name="Returning",
         team_id=3,
         position=4,
         price=100,
-        expectedPoints=[0, 0, 0],
-        expectedPointsWithoutXMins=[4.5, 4.1, 3.9],
+        expectedPoints=base_points,
+        expectedPointsWithoutXMins=points_without_xmins,
         points=[2, 4, 1],
         availability=0,
         team=Team(id=3, name="Team 3"),
     )
     peer = Player(
-        id=11,
+        id=166,
         name="Peer Player",
         web_name="Peer",
         team_id=3,
         position=4,
         price=101,
-        expectedPoints=[0, 4, 0],
+        expectedPoints=[0.0] * 17 + [0.0, 4.0, 0.0, 0.0, 0.0],
         points=[1, 2, 3],
         availability=100,
         team=Team(id=3, name="Team 3"),
     )
-    override = SimpleNamespace(
-        player_id=10, override_mins=90.0, scope="next_gw"
+    xminsOverrideRepository.upsert_override(
+        db_session, 165, 17, 90, "all_gws", None
     )
     monkeypatch.setattr(
         playerController.playerRepository,
@@ -279,12 +305,7 @@ def test_predictions_endpoint_returns_adjusted_points_and_override_flag(
         lambda _db: [player, peer],
     )
     monkeypatch.setattr(
-        playerController, "get_current_gameweek", lambda: 2
-    )
-    monkeypatch.setattr(
-        playerController,
-        "get_overrides_for_gameweek",
-        lambda *_args: [override],
+        playerController, "get_current_gameweek", lambda: 18
     )
 
     application = FastAPI()
@@ -302,17 +323,15 @@ def test_predictions_endpoint_returns_adjusted_points_and_override_flag(
 
     assert response.status_code == 200
     result = response.json()["players"][0]
-    assert [float(value) for value in result["expectedPoints"]] == [4.5, 0, 0]
+    assert float(result["expectedPoints"][17]) == 4.22
     assert result["has_xmins_override"] is True
 
 
-def test_plan_details_return_xmins_adjusted_padded_forecasts(
-    db_session, monkeypatch
-):
+def test_plan_details_return_xmins_adjusted_padded_forecasts(db_session, monkeypatch):
     base_points = [0.0] * 17 + [0.44, 0.43, 0.44, 0.45, 0.44]
     points_without_xmins = [0.0] * 17 + [4.22, 4.29, 4.23, 4.49, 4.19]
     player = Player(
-        id=10,
+        id=165,
         name="Returning Player",
         web_name="Returning",
         team_id=3,
@@ -345,18 +364,13 @@ def test_plan_details_return_xmins_adjusted_padded_forecasts(
         ],
         futureTransfers=[],
     )
-    override = SimpleNamespace(
-        player_id=10, override_mins=90.0, scope="all_gws"
+    xminsOverrideRepository.upsert_override(
+        db_session, 165, 17, 90, "all_gws", None
     )
     monkeypatch.setattr(
         planController.planRepository,
         "get_plan_by_id",
         lambda *_args: plan_model,
-    )
-    monkeypatch.setattr(
-        planController,
-        "get_overrides_for_gameweek",
-        lambda *_args: [override],
     )
 
     application = FastAPI()
@@ -376,3 +390,138 @@ def test_plan_details_return_xmins_adjusted_padded_forecasts(
     result = response.json()["squads"][0]
     assert float(result["team"][0]["expectedPoints"][17]) == 4.22
     assert result["team"][0]["has_xmins_override"] is True
+
+
+def test_squad_optimize_uses_previous_all_gameweeks_override_when_omitted(
+    db_session, monkeypatch
+):
+    base_points = [0.0] * 17 + [0.44, 0.43, 0.44, 0.45, 0.44]
+    points_without_xmins = [0.0] * 17 + [4.22, 4.29, 4.23, 4.49, 4.19]
+    player = Player(
+        id=165,
+        name="Returning Player",
+        web_name="Returning",
+        team_id=3,
+        position=4,
+        price=100,
+        expectedPoints=base_points,
+        expectedPointsWithoutXMins=points_without_xmins,
+        points=[2, 4, 1],
+        availability=0,
+        team=Team(id=3, name="Team 3"),
+    )
+    squad = SimpleNamespace(
+        id=1,
+        lastUpdate=17,
+        transferBudget=100,
+        freeTransfers=1,
+        players=[player],
+        transfers=[],
+    )
+    xminsOverrideRepository.upsert_override(
+        db_session, 165, 17, 90, "all_gws", None
+    )
+    requested_gameweeks = []
+
+    class FakeResult:
+        def __init__(self, values):
+            self.values = values
+
+        def scalars(self):
+            return self
+
+        def first(self):
+            return self.values[0] if self.values else None
+
+        def all(self):
+            return self.values
+
+    class FakeOptimizationDb:
+        def execute(self, statement):
+            model = statement.column_descriptions[0]["entity"]
+            if model is Squad:
+                return FakeResult([squad])
+            if model is Player:
+                values = statement.compile().params.values()
+                if any(value == [] for value in values):
+                    return FakeResult([])
+                return FakeResult([player])
+            raise AssertionError(f"Unexpected query for {model}")
+
+    fake_db = FakeOptimizationDb()
+    monkeypatch.setattr(
+        algorithmService,
+        "sync_player_prices",
+        lambda _db: {165: 100},
+    )
+    monkeypatch.setattr(
+        algorithmService,
+        "get_wildcard_purchase_prices",
+        lambda *_args: {},
+    )
+    monkeypatch.setattr(algorithmService, "encode_squad", lambda *_args: [1])
+
+    def get_active_overrides(_db, gameweek):
+        requested_gameweeks.append(gameweek)
+        return xminsOverrideRepository.get_overrides_for_gameweek(
+            db_session, gameweek
+        )
+
+    monkeypatch.setattr(
+        algorithmService, "get_overrides_for_gameweek", get_active_overrides
+    )
+
+    def solve_prepared(
+        constrains,
+        squad_obj,
+        players_num,
+        df,
+        _current_squad,
+        _planned_chips,
+        db,
+        **_kwargs,
+    ):
+        def decisions(value):
+            return [
+                [SimpleNamespace(value=lambda value=value: value)]
+                for _ in range(constrains.weeks)
+            ]
+
+        plan = algorithmService.get_planSchema(
+            db,
+            squad_obj,
+            decisions(1),
+            decisions(0),
+            decisions(0),
+            decisions(1),
+            decisions(0),
+            constrains.weeks,
+            players_num,
+            squad_obj.lastUpdate,
+            [player.id],
+            expected_points_by_player=dict(zip(df.id, df.expectedPoints)),
+        )
+        return SimpleNamespace(expected_points=0), plan
+
+    monkeypatch.setattr(
+        algorithmService, "_solve_prepared", solve_prepared
+    )
+    application = FastAPI()
+    application.include_router(squadController.router, prefix="/api")
+    application.dependency_overrides[get_db] = lambda: fake_db
+    application.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        squad_id=1
+    )
+
+    with TestClient(application) as client:
+        response = client.post(
+            "/api/squad/optimize",
+            json={"weeks": 5, "must_have": [], "cant_have": []},
+        )
+
+    assert response.status_code == 200
+    assert requested_gameweeks == [18]
+    assert (
+        float(response.json()["squads"][0]["team"][0]["expectedPoints"][17])
+        == 4.22
+    )

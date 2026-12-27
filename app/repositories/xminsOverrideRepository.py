@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.player import Player
@@ -46,13 +46,27 @@ def upsert_override(
 
 
 def get_overrides_for_gameweek(db: Session, gameweek: int) -> list[XMinsOverride]:
-    return list(
-        db.execute(
-            select(XMinsOverride)
-            .where(XMinsOverride.gameweek == gameweek)
-            .order_by(XMinsOverride.player_id)
-        ).scalars()
-    )
+    """Return the newest override per player effective for this gameweek."""
+    overrides = db.execute(
+        select(XMinsOverride)
+        .where(
+            or_(
+                XMinsOverride.gameweek == gameweek,
+                and_(
+                    XMinsOverride.gameweek < gameweek,
+                    XMinsOverride.scope == "all_gws",
+                ),
+            )
+        )
+        .order_by(
+            XMinsOverride.gameweek.desc(),
+            XMinsOverride.player_id,
+        )
+    ).scalars().all()
+    latest_by_player = {}
+    for override in overrides:
+        latest_by_player.setdefault(override.player_id, override)
+    return sorted(latest_by_player.values(), key=lambda override: override.player_id)
 
 
 def list_overrides_with_players(db: Session, gameweek: int) -> list[dict]:

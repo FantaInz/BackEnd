@@ -52,6 +52,7 @@ def search_players(
         prediction_weeks,
         fallback_df=fallback_df,
         include_override_flag=True,
+        gameweek_offset=current_gameweek - 1,
     )
     adjusted_players = {
         int(row["id"]): row

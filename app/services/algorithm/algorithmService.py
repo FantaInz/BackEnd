@@ -506,15 +506,23 @@ def decode_future_squad(
     )
     future_squad.estimated_points += sum(
         [
-            expected_points_by_player.get(player.id, player.expectedPoints)[
-                week + currentWeek
-            ]
+            Decimal(
+                str(
+                    expected_points_by_player.get(
+                        player.id, player.expectedPoints
+                    )[week + currentWeek]
+                )
+            )
             for player in f_player_obj
         ]
     )
-    future_squad.estimated_points += expected_points_by_player.get(
-        f_captain_obj.id, f_captain_obj.expectedPoints
-    )[week + currentWeek]
+    future_squad.estimated_points += Decimal(
+        str(
+            expected_points_by_player.get(
+                f_captain_obj.id, f_captain_obj.expectedPoints
+            )[week + currentWeek]
+        )
+    )
     return future_squad
 
 def decode_future_transfer(
