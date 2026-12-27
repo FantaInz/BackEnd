@@ -85,9 +85,9 @@ def create_players_dataframe(
     df=df.drop(columns=["price"])
     return df
 
-def decode_decision_array(decision_array,playersNum):
+def decode_decision_array(decision_array, playersNum, player_ids=None):
     res=[]
     for i in range(playersNum):
         if decision_array[i].value()!=0:
-            res.append(i+1)
+            res.append(player_ids[i] if player_ids is not None else i + 1)
     return res

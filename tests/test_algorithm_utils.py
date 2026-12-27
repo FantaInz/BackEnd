@@ -5,6 +5,7 @@ from app.services.algorithm.utils import (
     encode_squad,
     get_decision_array,
     create_players_dataframe,
+    decode_decision_array,
 )
 from app.models.squad import Squad,Player
 import pandas as pd
@@ -184,3 +185,16 @@ def test_team_encoding():
         else:
             assert arr[i]==0
     assert sum(arr)==4
+
+
+def test_decision_array_decodes_filtered_player_ids():
+    class Decision:
+        def __init__(self, value):
+            self._value = value
+
+        def value(self):
+            return self._value
+
+    decisions = [Decision(0), Decision(1)]
+
+    assert decode_decision_array(decisions, 2, [16, 42]) == [42]

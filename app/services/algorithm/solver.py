@@ -7,6 +7,8 @@ from app.services.algorithm.utils import get_decision_array
 
 
 class Solver:
+    PLAYER_LIMITS = {1: 12, 2: 30, 3: 40, 4: 25}
+
     def __init__(
         self,
         df,
@@ -17,6 +19,8 @@ class Solver:
         weeks,
         currentWeek,
         planned_chips=None,
+        time_limit=5,
+        gap_rel=0.01,
     ):
         self.df=df
         self.current_squad=current_squad
@@ -29,7 +33,73 @@ class Solver:
         self.weeks=weeks
         self.currentWeek=currentWeek
         self.planned_chips = planned_chips or {}
+        self.time_limit = time_limit
+        self.gap_rel = gap_rel
         self.expected_points = None
+        self._expected_points_matrix = None
+        self.player_ids = df.id.tolist()
+        self._original_df = df.reset_index(drop=True).copy()
+        self._original_current_squad = np.asarray(current_squad).copy()
+
+    def _filter_player_pool(self, must_have, cant_have):
+        original_df = self._original_df
+        current_indices = set(np.flatnonzero(self._original_current_squad))
+        if len(original_df) <= 15 + sum(self.PLAYER_LIMITS.values()):
+            self._original_to_pool_index = {
+                index: index for index in range(len(original_df))
+            }
+            self.df = original_df
+            self.player_ids = self.df.id.tolist()
+            self.current_squad = self._original_current_squad.copy()
+            self.playerNum = len(self.df)
+            self.positions = self.df.position.tolist()
+            self.teams_ids = self.df.team_id.tolist()
+            self.pl_teams = self.df.team_id.unique()
+            self._expected_points_matrix = None
+            return
+
+        protected_indices = current_indices | set(must_have)
+        excluded_indices = set(cant_have)
+        candidates = {position: [] for position in self.PLAYER_LIMITS}
+        horizon = range(self.currentWeek, self.currentWeek + self.weeks)
+
+        for index, player in original_df.iterrows():
+            if (
+                index in protected_indices
+                or index in excluded_indices
+                or player.position not in candidates
+            ):
+                continue
+            expected_points = player.expectedPoints
+            score = sum(float(expected_points[week]) for week in horizon)
+            candidates[player.position].append((score, int(player.id), index))
+
+        selected_indices = set(protected_indices)
+        for position, limit in self.PLAYER_LIMITS.items():
+            ranked = sorted(
+                candidates[position], key=lambda candidate: (-candidate[0], candidate[1])
+            )
+            selected_indices.update(
+                index for _, _, index in ranked[:limit]
+            )
+
+        selected_indices = sorted(
+            index for index in selected_indices if 0 <= index < len(original_df)
+        )
+        self._original_to_pool_index = {
+            original_index: pool_index
+            for pool_index, original_index in enumerate(selected_indices)
+        }
+        self.df = original_df.iloc[selected_indices].reset_index(drop=True)
+        self.player_ids = self.df.id.tolist()
+        self.current_squad = np.asarray(
+            [self._original_current_squad[index] for index in selected_indices]
+        )
+        self.playerNum = len(self.df)
+        self.positions = self.df.position.tolist()
+        self.teams_ids = self.df.team_id.tolist()
+        self.pl_teams = self.df.team_id.unique()
+        self._expected_points_matrix = None
 
     def create_transfer_decision_arrays(self):
         free_in = get_decision_array("free_in", self.playerNum, self.weeks)
@@ -108,10 +178,13 @@ class Solver:
 
 
     def extract_expected_points(self,week):
-        return np.array(
-            pd.DataFrame(self.df.expectedPoints.values.tolist(), index=self.df.id)
-            .apply(pd.to_numeric, downcast="float").iloc[:,
-            week].tolist())
+        if self._expected_points_matrix is None:
+            self._expected_points_matrix = np.asarray(
+                pd.DataFrame(
+                    self.df.expectedPoints.values.tolist(), index=self.df.id
+                ).apply(pd.to_numeric, downcast="float")
+            )
+        return self._expected_points_matrix[:, week]
 
     def add_objective(
         self,
@@ -136,9 +209,11 @@ class Solver:
 
     def add_custom_constrains(self,model,squad,must_have,cant_have):
         for player_id in must_have:
-            model+=squad[player_id]==1
+            model += squad[self._original_to_pool_index[player_id]] == 1
         for player_id in cant_have:
-            model+=squad[player_id]==0
+            pool_index = self._original_to_pool_index.get(player_id)
+            if pool_index is not None:
+                model += squad[pool_index] == 0
 
     def add_free_transfer_constrains(
         self, model, free, cumFree, week, preserve_free_transfers=False
@@ -153,6 +228,7 @@ class Solver:
 
 
     def solve(self,must_have=[],cant_have=[]):
+        self._filter_player_pool(must_have, cant_have)
         model=pulp.LpProblem("FPL", pulp.LpMaximize)
         cum_obj=0
         (free_in_all, paid_in_all, transfer_out_all,
@@ -212,7 +288,11 @@ class Solver:
                 budget=new_budget
 
         model+=cum_obj,"Objective"
-        status=model.solve(pulp.PULP_CBC_CMD())
+        status = model.solve(
+            pulp.PULP_CBC_CMD(
+                msg=False, timeLimit=self.time_limit, gapRel=self.gap_rel
+            )
+        )
         self.expected_points = pulp.value(cum_obj)
         return status,transfer_in_all,transfer_out_all,captain_all,subs_all,team_all,squad_all,free_in_all
 
@@ -232,7 +312,11 @@ class Solver:
         expected_points = self.extract_expected_points(week-1)
         obj=self.add_objective(captain, team, [],subs,expected_points)
         model+=obj,"Objective"
-        status=model.solve()
+        status = model.solve(
+            pulp.PULP_CBC_CMD(
+                msg=False, timeLimit=self.time_limit, gapRel=self.gap_rel
+            )
+        )
         return status,squad,team,captain,subs
 
 

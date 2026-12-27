@@ -1,10 +1,15 @@
+from decimal import Decimal
+from types import SimpleNamespace
 
 from app.models.player import Player
 from app.models.squad import Squad
-from decimal import Decimal
 from app.services.algorithm.utils import create_players_dataframe,encode_squad
 from app.services.algorithm.solver import Solver
 from app.models.transfer import Transfer
+from app.views.optimizerConstrains import ChipRecommendationRequest
+from app.services.algorithm import algorithmService
+
+
 def dummy_data_init():
     players = []
     player = Player(id=1, name="sth", position=1, price=5, points=[1, 2, 3, 4, 5],
@@ -524,5 +529,64 @@ def test_freehit_restores_the_previous_squad_next_week():
         for week in range(2)
     )
     assert solver.expected_points == no_hit_score
+
+
+def test_solver_prefilters_players_and_keeps_required_players():
+    positions = [1] * 20 + [2] * 45 + [3] * 55 + [4] * 40
+    players = [
+        Player(
+            id=player_id,
+            name=f"player-{player_id}",
+            position=position,
+            price=50,
+            points=[0],
+            expectedPoints=[Decimal(player_id), Decimal(player_id)],
+            team_id=(player_id - 1) % 20 + 1,
+            availability=1,
+        )
+        for player_id, position in enumerate(positions, start=1)
+    ]
+    current_ids = [1, 2, 21, 22, 23, 24, 25, 66, 67, 68, 69, 70, 121, 122, 123]
+    squad = Squad()
+    squad.players = [players[player_id - 1] for player_id in current_ids]
+    df = create_players_dataframe(players, squad)
+    solver = Solver(df, encode_squad(len(players), squad), len(players), 100, 1, 2, 0)
+
+    solver._filter_player_pool(must_have=[15], cant_have=[17])
+
+    assert len(solver.df) == 15 + 1 + sum(Solver.PLAYER_LIMITS.values())
+    assert set(current_ids).issubset(solver.player_ids)
+    assert solver.player_ids[solver._original_to_pool_index[15]] == 16
+    assert 18 not in solver.player_ids
+    assert {20, 65, 120, 160}.issubset(solver.player_ids)
+    assert {3, 26, 71, 124}.isdisjoint(solver.player_ids)
+    assert solver.player_ids == sorted(solver.player_ids)
+
+
+def test_chip_recommendations_prepare_players_once_and_skip_plan_building(monkeypatch):
+    squad = SimpleNamespace(lastUpdate=0)
+    prepare_calls = []
+    solve_calls = []
+
+    def prepare(*args):
+        prepare_calls.append(args)
+        return squad, [], 15, None, None
+
+    def solve(*args, **kwargs):
+        solve_calls.append(kwargs)
+        return SimpleNamespace(expected_points=100 + len(solve_calls)), None
+
+    monkeypatch.setattr(algorithmService, "_prepare_optimization", prepare)
+    monkeypatch.setattr(algorithmService, "_solve_prepared", solve)
+
+    algorithmService.recommend_chips(
+        ChipRecommendationRequest(weeks=5), None, None, 1, []
+    )
+
+    assert len(prepare_calls) == 1
+    assert len(solve_calls) == 1 + 5 * 4
+    assert all(call["build_plan"] is False for call in solve_calls)
+    assert all(call["time_limit"] == 3 for call in solve_calls)
+    assert all(call["gap_rel"] == 0.02 for call in solve_calls)
 
 

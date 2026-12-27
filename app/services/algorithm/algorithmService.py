@@ -127,6 +127,9 @@ def _solve_prepared(
     current_squad,
     planned_chips,
     db,
+    build_plan=True,
+    time_limit=5,
+    gap_rel=0.01,
 ):
     solver=Solver(
         df,
@@ -137,24 +140,29 @@ def _solve_prepared(
         constrains.weeks,
         squad_obj.lastUpdate,
         planned_chips,
+        time_limit=time_limit,
+        gap_rel=gap_rel,
     )
     status, transfer_in, transfer_out, captain, subs, team, squad, free = (
         solver.solve(constrains.must_have,constrains.cant_have)
     )
     if status!=1:
         raise HTTPException(status_code=500,detail="Optimization failed, probably due to unfeasible constraints")
-    plan = get_planSchema(
-        db,
-        squad_obj,
-        team,
-        transfer_in,
-        transfer_out,
-        captain,
-        subs,
-        constrains.weeks,
-        players_num,
-        squad_obj.lastUpdate,
-    )
+    plan = None
+    if build_plan:
+        plan = get_planSchema(
+            db,
+            squad_obj,
+            team,
+            transfer_in,
+            transfer_out,
+            captain,
+            subs,
+            constrains.weeks,
+            solver.playerNum,
+            squad_obj.lastUpdate,
+            solver.player_ids,
+        )
     return solver, plan
 
 
@@ -175,7 +183,16 @@ def recommend_chips(
             detail="Recommendation horizon must end by gameweek 38",
         )
     baseline_solver, _ = _solve_prepared(
-        constrains, squad_obj, players_num, df, current_squad, {}, db
+        constrains,
+        squad_obj,
+        players_num,
+        df,
+        current_squad,
+        {},
+        db,
+        build_plan=False,
+        time_limit=3,
+        gap_rel=0.02,
     )
     if baseline_solver.expected_points is None:
         raise HTTPException(status_code=500, detail="Optimization did not return a score")
@@ -207,6 +224,9 @@ def recommend_chips(
                 current_squad,
                 {gameweek: chip},
                 db,
+                build_plan=False,
+                time_limit=3,
+                gap_rel=0.02,
             )
             if solver.expected_points is None:
                 raise HTTPException(
@@ -239,36 +259,52 @@ def recommend_chips(
     )
 
 
-def decode_future_squad(db,team,captain,subs,playerNum,week,currentWeek):
+def decode_future_squad(
+    db, team, captain, subs, playerNum, week, currentWeek, player_ids=None
+):
     future_squad = FutureSquadSchema()
     future_squad.estimated_points = Decimal(0)
     future_squad.gameweek = currentWeek + week + 1
-    fteam = decode_decision_array(team, playerNum)
+    fteam = decode_decision_array(team, playerNum, player_ids)
     f_player_obj = db.execute(select(Player).filter(Player.id.in_(fteam))).scalars().all()
     future_squad.team = [PlayerSchema.from_model(player) for player in f_player_obj]
-    fsubs = decode_decision_array(subs, playerNum)
+    fsubs = decode_decision_array(subs, playerNum, player_ids)
     f_subs_obj = db.execute(select(Player).filter(Player.id.in_(fsubs))).scalars().all()
     future_squad.subs = [PlayerSchema.from_model(player) for player in f_subs_obj]
-    fcaptain = decode_decision_array(captain, playerNum)
+    fcaptain = decode_decision_array(captain, playerNum, player_ids)
     f_captain_obj = db.execute(select(Player).filter(Player.id.in_(fcaptain))).scalars().first()
     future_squad.captain = PlayerSchema.from_model(f_captain_obj)
     future_squad.estimated_points += sum([player.expectedPoints[week + currentWeek] for player in f_player_obj])
     future_squad.estimated_points += f_captain_obj.expectedPoints[week + currentWeek]
     return future_squad
 
-def decode_future_transfer(db,transfer_in,transfer_out,playerNum,week,currentWeek):
+def decode_future_transfer(
+    db, transfer_in, transfer_out, playerNum, week, currentWeek, player_ids=None
+):
     future_transfer = FutureTransferSchema()
     future_transfer.gameweek = currentWeek + week + 1
-    f_transfer_in = decode_decision_array(transfer_in, playerNum)
+    f_transfer_in = decode_decision_array(transfer_in, playerNum, player_ids)
     f_transfer_in_obj = db.execute(select(Player).filter(Player.id.in_(f_transfer_in))).scalars().all()
     future_transfer.transfer_in = [PlayerSchema.from_model(tran_in) for tran_in in f_transfer_in_obj]
 
-    f_transfer_out = decode_decision_array(transfer_out, playerNum)
+    f_transfer_out = decode_decision_array(transfer_out, playerNum, player_ids)
     f_transfer_out_obj = db.execute(select(Player).filter(Player.id.in_(f_transfer_out))).scalars().all()
     future_transfer.transfer_out = [PlayerSchema.from_model(tran_out) for tran_out in f_transfer_out_obj]
     return future_transfer
 
-def get_planSchema(db,squad_obj,team,transfer_in,transfer_out,captain,subs,weeks,playerNum,currentWeek):
+def get_planSchema(
+    db,
+    squad_obj,
+    team,
+    transfer_in,
+    transfer_out,
+    captain,
+    subs,
+    weeks,
+    playerNum,
+    currentWeek,
+    player_ids=None,
+):
     plan=PlanSchema()
     plan.start_gameweek=squad_obj.lastUpdate+1
     plan.end_gameweek=squad_obj.lastUpdate+weeks
@@ -276,9 +312,26 @@ def get_planSchema(db,squad_obj,team,transfer_in,transfer_out,captain,subs,weeks
     plan.transfers=[]
     for week in range(weeks):
 
-        future_squad=decode_future_squad(db,team[week],captain[week],subs[week],playerNum,week,currentWeek)
+        future_squad = decode_future_squad(
+            db,
+            team[week],
+            captain[week],
+            subs[week],
+            playerNum,
+            week,
+            currentWeek,
+            player_ids,
+        )
 
-        future_transfer=decode_future_transfer(db,transfer_in[week],transfer_out[week],playerNum,week,currentWeek)
+        future_transfer = decode_future_transfer(
+            db,
+            transfer_in[week],
+            transfer_out[week],
+            playerNum,
+            week,
+            currentWeek,
+            player_ids,
+        )
 
         plan.squads.append(future_squad)
         plan.transfers.append(future_transfer)
