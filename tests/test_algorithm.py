@@ -487,6 +487,87 @@ def test_wildcard_waives_hits_for_five_transfers():
     )
 
 
+@pytest.mark.parametrize("chip", ["wildcard", "freehit"])
+def test_max_transfers_per_gameweek_is_waived_by_transfer_chip(chip):
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    players.append(
+        Player(
+            id=16,
+            name="high-scoring-goalkeeper",
+            position=1,
+            price=5,
+            points=[0],
+            expectedPoints=[Decimal(100), Decimal(100)],
+            team_id=6,
+            availability=1,
+        )
+    )
+    df = create_players_dataframe(players, squad)
+    current_squad = encode_squad(len(players), squad)
+    constrained_solver = Solver(
+        df,
+        current_squad,
+        len(players),
+        100,
+        1,
+        1,
+        0,
+        max_transfers_per_gw={1: 0},
+    )
+    wildcard_solver = Solver(
+        df,
+        current_squad,
+        len(players),
+        100,
+        1,
+        1,
+        0,
+        {1: chip},
+        max_transfers_per_gw={1: 0},
+    )
+
+    constrained_status, constrained_transfers, *_ = constrained_solver.solve()
+    wildcard_status, wildcard_transfers, *_ = wildcard_solver.solve()
+
+    assert constrained_status == wildcard_status == 1
+    assert constrained_transfers[0][15].value() == 0
+    assert wildcard_transfers[0][15].value() == 1
+
+
+@pytest.mark.parametrize(
+    ("strategy_mode", "expected_goalkeeper_index"),
+    [("defensive", 0), ("offensive", 1)],
+)
+def test_strategy_modes_change_selection_without_changing_expected_points(
+    strategy_mode, expected_goalkeeper_index
+):
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    df = create_players_dataframe(players, squad)
+    solver = Solver(
+        df,
+        encode_squad(len(players), squad),
+        len(players),
+        100,
+        1,
+        1,
+        0,
+        strategy_mode=strategy_mode,
+        strategy_weight=0.3,
+        rival_eo={1: 1.0, 2: 0.0},
+    )
+
+    status, _, _, captains, _, teams, *_ = solver.solve()
+
+    assert status == 1
+    assert teams[0][expected_goalkeeper_index].value() == 1
+    assert solver.expected_points == 12
+    assert solver.objective_value > solver.expected_points
+
+
 def test_freehit_restores_the_previous_squad_next_week():
     squad = Squad()
     squad.players = dummy_data_init()

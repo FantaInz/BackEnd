@@ -29,6 +29,7 @@ from app.repositories.playerRepository import (
     get_wildcard_purchase_prices,
     sync_player_prices,
 )
+from app.services.miniLeagueService import get_mini_league_summary
 
 def get_dream_team(db:Session,week):
     result = db.execute(select(Player).order_by(Player.id))
@@ -70,6 +71,21 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    rival_eo = constrains.rival_eo
+    if (
+        constrains.strategy_mode != "balanced"
+        and rival_eo is None
+        and constrains.league_id is not None
+    ):
+        try:
+            rival_eo = get_mini_league_summary(
+                constrains.league_id, user_entry_id=squad_obj.id
+            )["rival_eo"]
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            raise HTTPException(
+                status_code=503, detail="Unable to retrieve Mini-League data"
+            ) from error
+
     _, plan = _solve_prepared(
         constrains,
         squad_obj,
@@ -78,6 +94,7 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
         current_squad,
         constrains.planned_chips,
         db,
+        rival_eo=rival_eo,
     )
     for future_squad in plan.squads:
         future_squad.active_chip = constrains.planned_chips.get(
@@ -130,6 +147,7 @@ def _solve_prepared(
     build_plan=True,
     time_limit=5,
     gap_rel=0.01,
+    rival_eo=None,
 ):
     solver=Solver(
         df,
@@ -144,6 +162,12 @@ def _solve_prepared(
         gap_rel=gap_rel,
         ft_value=constrains.ft_value,
         bank_value=constrains.bank_value,
+        max_transfers_per_gw=constrains.max_transfers_per_gw,
+        strategy_mode=getattr(constrains, "strategy_mode", "balanced"),
+        strategy_weight=getattr(constrains, "strategy_weight", 0.3),
+        rival_eo=rival_eo if rival_eo is not None else getattr(
+            constrains, "rival_eo", None
+        ),
     )
     status, transfer_in, transfer_out, captain, subs, team, squad, free = (
         solver.solve(constrains.must_have,constrains.cant_have)

@@ -23,6 +23,10 @@ class Solver:
         gap_rel=0.01,
         ft_value=1.5,
         bank_value=0.05,
+        max_transfers_per_gw=None,
+        strategy_mode="balanced",
+        strategy_weight=0.3,
+        rival_eo=None,
     ):
         self.df=df
         self.current_squad=current_squad
@@ -39,6 +43,10 @@ class Solver:
         self.gap_rel = gap_rel
         self.ft_value = ft_value
         self.bank_value = bank_value
+        self.max_transfers_per_gw = max_transfers_per_gw or {}
+        self.strategy_mode = strategy_mode
+        self.strategy_weight = strategy_weight
+        self.rival_eo = rival_eo or {}
         self.expected_points = None
         self.objective_value = None
         self._expected_points_matrix = None
@@ -252,6 +260,7 @@ class Solver:
         team_all=[]
         squad_all=[]
         free_transfers = self.freeTransfers
+        strategy_obj = 0
         for week in range(self.weeks):
             gameweek = self.currentWeek + week + 1
             chip = self.planned_chips.get(gameweek)
@@ -266,6 +275,9 @@ class Solver:
             #out only of current squad
             for i in range(self.playerNum):
                 model+=current_squad[i]-transfer_out[i]>=0
+            transfer_cap = self.max_transfers_per_gw.get(gameweek)
+            if transfer_cap is not None and chip not in ("wildcard", "freehit"):
+                model += pulp.lpSum(transfer_in) <= transfer_cap
 
             squad=current_squad+transfer_in-transfer_out
             squad_all.append(squad)
@@ -292,6 +304,20 @@ class Solver:
                 triple_captain=chip == "3xc",
                 hit_penalty=0 if chip in ("wildcard", "freehit") else 4,
             )
+            if self.strategy_mode != "balanced" and self.rival_eo:
+                strategy_coefficients = []
+                for player_index, player_id in enumerate(self.player_ids):
+                    rival_eo = self.rival_eo.get(int(player_id), 0.0)
+                    if self.strategy_mode == "defensive":
+                        coefficient = self.strategy_weight * rival_eo
+                    else:
+                        coefficient = self.strategy_weight * (
+                            1.0 - min(rival_eo, 1.0)
+                        )
+                    strategy_coefficients.append(
+                        coefficient * (team[player_index] + captain[player_index])
+                    )
+                strategy_obj += pulp.lpSum(strategy_coefficients)
 
             if chip == "freehit":
                 current_squad = base_squad
@@ -302,6 +328,7 @@ class Solver:
 
         objective = (
             cum_obj
+            + strategy_obj
             + self.ft_value * free_transfers
             + (self.bank_value / 10.0) * budget
         )
