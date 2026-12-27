@@ -488,14 +488,22 @@ def decode_future_squad(
     future_squad.gameweek = currentWeek + week + 1
     fteam = decode_decision_array(team, playerNum, player_ids)
     f_player_obj = db.execute(select(Player).filter(Player.id.in_(fteam))).scalars().all()
-    future_squad.team = [PlayerSchema.from_model(player) for player in f_player_obj]
+    future_squad.team = [
+        _player_schema_with_expected_points(player, expected_points_by_player)
+        for player in f_player_obj
+    ]
     fsubs = decode_decision_array(subs, playerNum, player_ids)
     f_subs_obj = db.execute(select(Player).filter(Player.id.in_(fsubs))).scalars().all()
-    future_squad.subs = [PlayerSchema.from_model(player) for player in f_subs_obj]
+    future_squad.subs = [
+        _player_schema_with_expected_points(player, expected_points_by_player)
+        for player in f_subs_obj
+    ]
     fcaptain = decode_decision_array(captain, playerNum, player_ids)
     f_captain_obj = db.execute(select(Player).filter(Player.id.in_(fcaptain))).scalars().first()
-    future_squad.captain = PlayerSchema.from_model(f_captain_obj)
     expected_points_by_player = expected_points_by_player or {}
+    future_squad.captain = _player_schema_with_expected_points(
+        f_captain_obj, expected_points_by_player
+    )
     future_squad.estimated_points += sum(
         [
             expected_points_by_player.get(player.id, player.expectedPoints)[
@@ -510,18 +518,38 @@ def decode_future_squad(
     return future_squad
 
 def decode_future_transfer(
-    db, transfer_in, transfer_out, playerNum, week, currentWeek, player_ids=None
+    db,
+    transfer_in,
+    transfer_out,
+    playerNum,
+    week,
+    currentWeek,
+    player_ids=None,
+    expected_points_by_player=None,
 ):
     future_transfer = FutureTransferSchema()
     future_transfer.gameweek = currentWeek + week + 1
     f_transfer_in = decode_decision_array(transfer_in, playerNum, player_ids)
     f_transfer_in_obj = db.execute(select(Player).filter(Player.id.in_(f_transfer_in))).scalars().all()
-    future_transfer.transfer_in = [PlayerSchema.from_model(tran_in) for tran_in in f_transfer_in_obj]
+    future_transfer.transfer_in = [
+        _player_schema_with_expected_points(tran_in, expected_points_by_player)
+        for tran_in in f_transfer_in_obj
+    ]
 
     f_transfer_out = decode_decision_array(transfer_out, playerNum, player_ids)
     f_transfer_out_obj = db.execute(select(Player).filter(Player.id.in_(f_transfer_out))).scalars().all()
-    future_transfer.transfer_out = [PlayerSchema.from_model(tran_out) for tran_out in f_transfer_out_obj]
+    future_transfer.transfer_out = [
+        _player_schema_with_expected_points(tran_out, expected_points_by_player)
+        for tran_out in f_transfer_out_obj
+    ]
     return future_transfer
+
+def _player_schema_with_expected_points(player, expected_points_by_player):
+    player_schema = PlayerSchema.from_model(player)
+    forecasts = (expected_points_by_player or {}).get(player.id)
+    if forecasts is not None:
+        player_schema.expectedPoints = [Decimal(str(value)) for value in forecasts]
+    return player_schema
 
 def get_planSchema(
     db,
@@ -564,6 +592,7 @@ def get_planSchema(
             week,
             currentWeek,
             player_ids,
+            expected_points_by_player,
         )
 
         plan.squads.append(future_squad)

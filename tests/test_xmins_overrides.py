@@ -10,13 +10,14 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.controllers.auth.common import get_current_user
-from app.controllers import playerController
+from app.controllers import planController, playerController
 from app.controllers.xminsOverrideController import router
 from app.models.xminsOverride import XMinsOverride
 from app.models.player import Player
 from app.models.team import Team
 from app.repositories import xminsOverrideRepository
 from app.services import chips as chips_service
+from app.services.algorithm import algorithmService
 from app.services.xminsOverrideService import apply_xmins_overrides
 from app.utils.database import get_db
 from app.views.xminsOverride import XMinsOverrideUpsert
@@ -104,6 +105,36 @@ def test_all_gameweeks_use_unadjusted_predictions_from_index_zero():
     adjusted = apply_xmins_overrides(df, [override], start_gw=4, weeks=4)
 
     assert adjusted.iloc[0]["expectedPoints"] == [4.5, 4.1, 3.9, 4.2]
+
+
+def test_solver_xmins_override_uses_padded_forecast_index_for_gw18():
+    base_points = [0.0] * 17 + [0.44, 0.43, 0.44, 0.45, 0.44]
+    points_without_xmins = [0.0] * 17 + [4.22, 4.29, 4.23, 4.49, 4.19]
+    df = pd.DataFrame(
+        [
+            {
+                "id": 10,
+                "expectedPoints": base_points,
+                "expectedPointsWithoutXMins": points_without_xmins,
+            }
+        ]
+    )
+    override = SimpleNamespace(
+        player_id=10, override_mins=90.0, scope="all_gws"
+    )
+
+    solver_df = algorithmService.apply_xmins_overrides(
+        df, db=None, start_gw=18, weeks=5, overrides=[override]
+    )
+
+    assert solver_df.iloc[0]["expectedPoints"][17] == 4.22
+    assert solver_df.iloc[0]["expectedPoints"][17:22] == [
+        4.22,
+        4.29,
+        4.23,
+        4.49,
+        4.19,
+    ]
 
 
 def test_next_gameweek_scales_unadjusted_prediction_without_shifting():
@@ -273,3 +304,75 @@ def test_predictions_endpoint_returns_adjusted_points_and_override_flag(
     result = response.json()["players"][0]
     assert [float(value) for value in result["expectedPoints"]] == [4.5, 0, 0]
     assert result["has_xmins_override"] is True
+
+
+def test_plan_details_return_xmins_adjusted_padded_forecasts(
+    db_session, monkeypatch
+):
+    base_points = [0.0] * 17 + [0.44, 0.43, 0.44, 0.45, 0.44]
+    points_without_xmins = [0.0] * 17 + [4.22, 4.29, 4.23, 4.49, 4.19]
+    player = Player(
+        id=10,
+        name="Returning Player",
+        web_name="Returning",
+        team_id=3,
+        position=4,
+        price=100,
+        expectedPoints=base_points,
+        expectedPointsWithoutXMins=points_without_xmins,
+        points=[2, 4, 1],
+        availability=0,
+        team=Team(id=3, name="Team 3"),
+    )
+    plan_model = SimpleNamespace(
+        id=1,
+        user_id=1,
+        squad_id=1,
+        name="Plan",
+        start_gameweek=18,
+        end_gameweek=22,
+        futureSquads=[
+            SimpleNamespace(
+                id=1,
+                plan_id=1,
+                gameweek=18,
+                estimatedPoints=0,
+                active_chip=None,
+                team=[player],
+                subs=[],
+                captain=player,
+            )
+        ],
+        futureTransfers=[],
+    )
+    override = SimpleNamespace(
+        player_id=10, override_mins=90.0, scope="all_gws"
+    )
+    monkeypatch.setattr(
+        planController.planRepository,
+        "get_plan_by_id",
+        lambda *_args: plan_model,
+    )
+    monkeypatch.setattr(
+        planController,
+        "get_overrides_for_gameweek",
+        lambda *_args: [override],
+    )
+
+    application = FastAPI()
+    application.include_router(planController.router, prefix="/api")
+
+    def override_db():
+        yield db_session
+
+    application.dependency_overrides[get_db] = override_db
+    application.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=1
+    )
+    with TestClient(application) as client:
+        response = client.get("/api/plan/get/1")
+
+    assert response.status_code == 200
+    result = response.json()["squads"][0]
+    assert float(result["team"][0]["expectedPoints"][17]) == 4.22
+    assert result["team"][0]["has_xmins_override"] is True
