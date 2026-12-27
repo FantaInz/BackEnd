@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -7,8 +9,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.controllers.auth.common import get_current_user
+from app.controllers import playerController
 from app.controllers.xminsOverrideController import router
 from app.models.xminsOverride import XMinsOverride
+from app.models.player import Player
+from app.models.team import Team
 from app.repositories import xminsOverrideRepository
 from app.services import chips as chips_service
 from app.utils.database import get_db
@@ -140,3 +145,71 @@ def test_admin_override_endpoints_support_upsert_list_delete_and_clear(
                 json={"override_mins": 0, "gameweek": 7},
             ).status_code == 200
         assert client.delete("/api/admin/xmins-overrides").json() == {"deleted": 2}
+
+
+def test_predictions_endpoint_returns_adjusted_points_and_override_flag(
+    db_session, monkeypatch
+):
+    player = Player(
+        id=10,
+        name="Returning Player",
+        web_name="Returning",
+        team_id=3,
+        position=4,
+        price=100,
+        expectedPoints=[0, 0, 0],
+        points=[2, 4, 1],
+        availability=0,
+        team=Team(id=3, name="Team 3"),
+    )
+    peer = Player(
+        id=11,
+        name="Peer Player",
+        web_name="Peer",
+        team_id=3,
+        position=4,
+        price=101,
+        expectedPoints=[0, 4, 0],
+        points=[1, 2, 3],
+        availability=100,
+        team=Team(id=3, name="Team 3"),
+    )
+    override = SimpleNamespace(
+        player_id=10, override_mins=90.0, scope="next_gw"
+    )
+    monkeypatch.setattr(
+        playerController.playerRepository,
+        "search_players",
+        lambda *_args: ([player], 1),
+    )
+    monkeypatch.setattr(
+        playerController.playerRepository,
+        "get_all_players",
+        lambda _db: [player, peer],
+    )
+    monkeypatch.setattr(
+        playerController, "get_current_gameweek", lambda: 2
+    )
+    monkeypatch.setattr(
+        playerController,
+        "get_overrides_for_gameweek",
+        lambda *_args: [override],
+    )
+
+    application = FastAPI()
+    application.include_router(playerController.router, prefix="/api")
+
+    def override_db():
+        yield db_session
+
+    application.dependency_overrides[get_db] = override_db
+    with TestClient(application) as client:
+        response = client.post(
+            "/api/player/search",
+            json={"SortPoints": None, "pageSize": 10, "pageNumber": 0},
+        )
+
+    assert response.status_code == 200
+    result = response.json()["players"][0]
+    assert [float(value) for value in result["expectedPoints"]] == [0, 4, 0]
+    assert result["has_xmins_override"] is True

@@ -837,6 +837,21 @@ def test_xmins_override_ninety_minutes_increases_low_minutes_forecast():
     assert adjusted.iloc[0]["expectedPoints"] == [12.0, 2.0]
 
 
+def test_xmins_override_ninety_minutes_uses_fallback_for_zero_baseline():
+    df = pd.DataFrame(
+        [{"id": 4, "expectedPoints": [3.0, 0.0], "xMins": [90, 0]}]
+    )
+    override = SimpleNamespace(
+        player_id=4, override_mins=90.0, scope="next_gw"
+    )
+
+    adjusted = algorithmService.apply_xmins_override_predictions(
+        df, [override], start_gw=2, weeks=1
+    )
+
+    assert adjusted.iloc[0]["expectedPoints"] == [3.0, 3.0]
+
+
 def test_xmins_overrides_can_be_disabled_without_loading(monkeypatch):
     df = pd.DataFrame(
         [{"id": 4, "expectedPoints": [2.0], "xMins": [10]}]

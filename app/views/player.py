@@ -20,6 +20,7 @@ class PlayerSchema(BaseModel):
     points: list[int]|None =None
     expectedPoints: list[Decimal]|None =None
     availability: int|None =None
+    has_xmins_override: bool = False
     @classmethod
     def from_model(cls,model:Player)->"PlayerSchema":
         return PlayerSchema(
