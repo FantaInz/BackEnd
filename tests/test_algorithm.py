@@ -1,6 +1,8 @@
 from decimal import Decimal
 from types import SimpleNamespace
 
+import pandas as pd
+
 from app.models.player import Player
 from app.models.squad import Squad
 from app.services.algorithm.utils import create_players_dataframe,encode_squad
@@ -789,5 +791,91 @@ def test_chip_recommendations_prepare_players_once_and_skip_plan_building(monkey
     assert all(call["build_plan"] is False for call in solve_calls)
     assert all(call["time_limit"] == 3 for call in solve_calls)
     assert all(call["gap_rel"] == 0.02 for call in solve_calls)
+
+
+def test_xmins_override_zero_only_changes_next_gameweek():
+    df = pd.DataFrame(
+        [{"id": 4, "expectedPoints": [8.0, 6.0, 5.0], "xMins": [45, 45, 45]}]
+    )
+    override = SimpleNamespace(
+        player_id=4, override_mins=0.0, scope="next_gw"
+    )
+
+    adjusted = algorithmService.apply_xmins_override_predictions(
+        df, [override], start_gw=2, weeks=2
+    )
+
+    assert adjusted.iloc[0]["expectedPoints"] == [8.0, 0.0, 5.0]
+    assert df.iloc[0]["expectedPoints"] == [8.0, 6.0, 5.0]
+
+
+def test_xmins_override_zero_with_all_gameweeks_clears_horizon():
+    df = pd.DataFrame(
+        [{"id": 4, "expectedPoints": [8.0, 6.0, 5.0], "xMins": [45, 45, 45]}]
+    )
+    override = SimpleNamespace(player_id=4, override_mins=0.0, scope="all_gws")
+
+    adjusted = algorithmService.apply_xmins_override_predictions(
+        df, [override], start_gw=2, weeks=2
+    )
+
+    assert adjusted.iloc[0]["expectedPoints"] == [8.0, 0.0, 0.0]
+
+
+def test_xmins_override_ninety_minutes_increases_low_minutes_forecast():
+    df = pd.DataFrame(
+        [{"id": 4, "expectedPoints": [2.0, 2.0], "xMins": [10, 10]}]
+    )
+    override = SimpleNamespace(
+        player_id=4, override_mins=90.0, scope="next_gw"
+    )
+
+    adjusted = algorithmService.apply_xmins_override_predictions(
+        df, [override], start_gw=1, weeks=2
+    )
+
+    assert adjusted.iloc[0]["expectedPoints"] == [12.0, 2.0]
+
+
+def test_xmins_overrides_can_be_disabled_without_loading(monkeypatch):
+    df = pd.DataFrame(
+        [{"id": 4, "expectedPoints": [2.0], "xMins": [10]}]
+    )
+    monkeypatch.setattr(
+        algorithmService,
+        "get_overrides_for_gameweek",
+        lambda *args: pytest.fail("disabled overrides must not query the database"),
+    )
+
+    adjusted = algorithmService.apply_xmins_overrides(
+        df, db=None, start_gw=1, weeks=1, enabled=False
+    )
+
+    assert adjusted is df
+
+
+def test_previous_gameweek_xmins_override_is_not_loaded(monkeypatch):
+    df = pd.DataFrame(
+        [{"id": 4, "expectedPoints": [8.0, 6.0], "xMins": [45, 45]}]
+    )
+    previous_gameweek_override = SimpleNamespace(
+        player_id=4, override_mins=0.0, scope="all_gws"
+    )
+    requested_gameweeks = []
+
+    def get_overrides(_db, gameweek):
+        requested_gameweeks.append(gameweek)
+        return [previous_gameweek_override] if gameweek == 1 else []
+
+    monkeypatch.setattr(
+        algorithmService, "get_overrides_for_gameweek", get_overrides
+    )
+
+    adjusted = algorithmService.apply_xmins_overrides(
+        df, db=object(), start_gw=2, weeks=2
+    )
+
+    assert requested_gameweeks == [2]
+    assert adjusted.iloc[0]["expectedPoints"] == [8.0, 6.0]
 
 

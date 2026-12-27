@@ -33,6 +33,7 @@ from app.controllers.squadController import router as squad_router
 from app.controllers.playerController import router as player_router
 from app.controllers.planController import router as plan_router
 from app.controllers.miniLeagueController import router as mini_league_router
+from app.controllers.xminsOverrideController import router as xmins_override_router
 server.include_router(user_router, prefix="/api", tags=["user"])
 server.include_router(auth_router, prefix="/api", tags=["auth"])
 server.include_router(google_auth_router, prefix="/api", tags=["google"])
@@ -40,5 +41,6 @@ server.include_router(squad_router, prefix="/api", tags=["squad"])
 server.include_router(player_router, prefix="/api", tags=["player"])
 server.include_router(plan_router, prefix="/api", tags=["plan"])
 server.include_router(mini_league_router, prefix="/api", tags=["mini-league"])
+server.include_router(xmins_override_router, prefix="/api")
 
 

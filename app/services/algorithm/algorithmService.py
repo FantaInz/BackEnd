@@ -1,3 +1,5 @@
+import math
+
 from app.models.transfer import Transfer
 from app.views.plan import PlanSchema
 from app.views.transfer import TransferSchema
@@ -29,6 +31,7 @@ from app.repositories.playerRepository import (
     get_wildcard_purchase_prices,
     sync_player_prices,
 )
+from app.repositories.xminsOverrideRepository import get_overrides_for_gameweek
 from app.services.miniLeagueService import get_mini_league_summary
 
 def get_dream_team(db:Session,week):
@@ -131,9 +134,91 @@ def _prepare_optimization(constrains, db, user):
         start_prices,
         wildcard_purchase_prices,
     )
+    df = apply_xmins_overrides(
+        df,
+        db,
+        squad_obj.lastUpdate + 1,
+        constrains.weeks,
+        enabled=getattr(constrains, "use_xmins_overrides", True),
+    )
     players_num=len(players)
     current_squad=encode_squad(players_num,squad_obj)
     return squad_obj, players, players_num, df, current_squad
+
+
+def _forecast_value(values, index):
+    try:
+        value = float(values[index])
+    except (IndexError, KeyError, TypeError, ValueError):
+        try:
+            value = float(values)
+        except (TypeError, ValueError):
+            return None
+    return value if math.isfinite(value) else None
+
+
+def apply_xmins_override_predictions(df, overrides, start_gw, weeks):
+    if not overrides or "expectedPoints" not in df.columns:
+        return df
+
+    adjusted_df = df.copy()
+    player_rows = {
+        int(player_id): row for row, player_id in enumerate(adjusted_df.id)
+    }
+    for override in overrides:
+        row = player_rows.get(override.player_id)
+        if row is None:
+            continue
+
+        forecasts = list(adjusted_df.iloc[row]["expectedPoints"])
+        last_offset = weeks if override.scope == "all_gws" else min(1, weeks)
+        for offset in range(last_offset):
+            prediction_index = start_gw - 1 + offset
+            if prediction_index >= len(forecasts):
+                continue
+
+            if override.override_mins == 0:
+                forecasts[prediction_index] = 0.0
+                continue
+
+            points_if_90 = None
+            for column in ("pts_if_90", "without_xmins"):
+                if column in adjusted_df.columns:
+                    points_if_90 = _forecast_value(
+                        adjusted_df.iloc[row][column], prediction_index
+                    )
+                    if points_if_90 is not None:
+                        break
+            if points_if_90 is not None:
+                forecasts[prediction_index] = (
+                    points_if_90 * override.override_mins / 90.0
+                )
+                continue
+
+            base_points = float(forecasts[prediction_index])
+            if "xMins" in adjusted_df.columns:
+                base_mins = _forecast_value(
+                    adjusted_df.iloc[row]["xMins"], prediction_index
+                )
+            elif "availability" in adjusted_df.columns:
+                # Availability is a 0-100 chance, used as a fallback minutes estimate.
+                base_mins = float(adjusted_df.iloc[row]["availability"]) * 0.9
+            else:
+                base_mins = 90.0
+            safe_base_mins = max(base_mins or 0.0, 15.0)
+            forecasts[prediction_index] = base_points * min(
+                override.override_mins / safe_base_mins, 6.0
+            )
+        adjusted_df.at[adjusted_df.index[row], "expectedPoints"] = forecasts
+
+    return adjusted_df
+
+
+def apply_xmins_overrides(df, db, start_gw, weeks, enabled=True):
+    if not enabled:
+        return df
+    overrides = get_overrides_for_gameweek(db, start_gw)
+    return apply_xmins_override_predictions(df, overrides, start_gw, weeks)
 
 
 def _solve_prepared(
@@ -188,6 +273,9 @@ def _solve_prepared(
             solver.playerNum,
             squad_obj.lastUpdate,
             solver.player_ids,
+            expected_points_by_player=dict(
+                zip(solver.player_ids, solver.df.expectedPoints)
+            ),
         )
     return solver, plan
 
@@ -286,7 +374,15 @@ def recommend_chips(
 
 
 def decode_future_squad(
-    db, team, captain, subs, playerNum, week, currentWeek, player_ids=None
+    db,
+    team,
+    captain,
+    subs,
+    playerNum,
+    week,
+    currentWeek,
+    player_ids=None,
+    expected_points_by_player=None,
 ):
     future_squad = FutureSquadSchema()
     future_squad.estimated_points = Decimal(0)
@@ -300,8 +396,18 @@ def decode_future_squad(
     fcaptain = decode_decision_array(captain, playerNum, player_ids)
     f_captain_obj = db.execute(select(Player).filter(Player.id.in_(fcaptain))).scalars().first()
     future_squad.captain = PlayerSchema.from_model(f_captain_obj)
-    future_squad.estimated_points += sum([player.expectedPoints[week + currentWeek] for player in f_player_obj])
-    future_squad.estimated_points += f_captain_obj.expectedPoints[week + currentWeek]
+    expected_points_by_player = expected_points_by_player or {}
+    future_squad.estimated_points += sum(
+        [
+            expected_points_by_player.get(player.id, player.expectedPoints)[
+                week + currentWeek
+            ]
+            for player in f_player_obj
+        ]
+    )
+    future_squad.estimated_points += expected_points_by_player.get(
+        f_captain_obj.id, f_captain_obj.expectedPoints
+    )[week + currentWeek]
     return future_squad
 
 def decode_future_transfer(
@@ -330,6 +436,7 @@ def get_planSchema(
     playerNum,
     currentWeek,
     player_ids=None,
+    expected_points_by_player=None,
 ):
     plan=PlanSchema()
     plan.start_gameweek=squad_obj.lastUpdate+1
@@ -347,6 +454,7 @@ def get_planSchema(
             week,
             currentWeek,
             player_ids,
+            expected_points_by_player,
         )
 
         future_transfer = decode_future_transfer(

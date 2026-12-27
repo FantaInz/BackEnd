@@ -27,6 +27,7 @@ class OptimizerConstrains(BaseModel):
         ge=0,
         description="Points awarded per free transfer retained after the horizon.",
     )
+    use_xmins_overrides: bool = True
     bank_value: float = Field(
         default=0.05,
         ge=0,
@@ -50,6 +51,7 @@ class ChipRecommendationRequest(BaseModel):
         ge=0,
         description="Points awarded per free transfer retained after the horizon.",
     )
+    use_xmins_overrides: bool = True
     bank_value: float = Field(
         default=0.05,
         ge=0,

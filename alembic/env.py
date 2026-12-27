@@ -15,6 +15,7 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from app.models import player, squad, team, user,transfer
 from app.models import plan
+from app.models import xminsOverride
 
 from app.utils.config import db_config as app_config
 from app.utils.database import Base

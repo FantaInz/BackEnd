@@ -1,0 +1,142 @@
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.controllers.auth.common import get_current_user
+from app.controllers.xminsOverrideController import router
+from app.models.xminsOverride import XMinsOverride
+from app.repositories import xminsOverrideRepository
+from app.services import chips as chips_service
+from app.utils.database import get_db
+from app.views.xminsOverride import XMinsOverrideUpsert
+
+
+@pytest.fixture
+def db_session():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    XMinsOverride.__table__.create(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text("CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT)")
+        )
+        connection.execute(
+            text(
+                "CREATE TABLE players (id INTEGER PRIMARY KEY, name TEXT, team_id INTEGER)"
+            )
+        )
+    session_factory = sessionmaker(bind=engine, autoflush=False)
+    session = session_factory()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_repository_upsert_read_delete_and_clear(db_session):
+    first = xminsOverrideRepository.upsert_override(
+        db_session, 10, 5, 30, "next_gw", "injury return"
+    )
+    first_id = first.id
+    updated = xminsOverrideRepository.upsert_override(
+        db_session, 10, 5, 60, "all_gws", "fit again"
+    )
+    xminsOverrideRepository.upsert_override(
+        db_session, 11, 5, 0, "next_gw", None
+    )
+    xminsOverrideRepository.upsert_override(
+        db_session, 12, 6, 90, "next_gw", None
+    )
+
+    current_week = xminsOverrideRepository.get_overrides_for_gameweek(db_session, 5)
+    assert len(current_week) == 2
+    assert updated.id == first_id
+    assert updated.override_mins == 60
+    assert updated.scope == "all_gws"
+    assert updated.note == "fit again"
+
+    assert xminsOverrideRepository.delete_override(db_session, 10, 5)
+    assert not xminsOverrideRepository.delete_override(db_session, 10, 5)
+    assert xminsOverrideRepository.clear_overrides(db_session, 5) == 1
+    assert [
+        override.player_id
+        for override in xminsOverrideRepository.get_overrides_for_gameweek(
+            db_session, 6
+        )
+    ] == [12]
+
+
+@pytest.mark.parametrize("minutes", [-0.1, 90.1])
+def test_override_minutes_validation_rejects_values_outside_range(minutes):
+    with pytest.raises(ValidationError):
+        XMinsOverrideUpsert(override_mins=minutes)
+
+
+def test_repository_rejects_minutes_outside_range(db_session):
+    with pytest.raises(ValueError, match="between 0 and 90"):
+        xminsOverrideRepository.upsert_override(
+            db_session, 10, 5, 91, "next_gw", None
+        )
+
+
+def test_admin_override_endpoints_support_upsert_list_delete_and_clear(
+    db_session, monkeypatch
+):
+    monkeypatch.setattr(chips_service, "get_current_gameweek", lambda: 7)
+    with db_session.begin():
+        db_session.execute(text("INSERT INTO teams (id, name) VALUES (3, 'Team 3')"))
+        db_session.execute(
+            text("INSERT INTO players (id, name, team_id) VALUES (10, 'Player 10', 3)")
+        )
+
+    application = FastAPI()
+    application.include_router(router, prefix="/api")
+
+    def override_db():
+        yield db_session
+
+    application.dependency_overrides[get_db] = override_db
+    application.dependency_overrides[get_current_user] = lambda: object()
+
+    with TestClient(application) as client:
+        created = client.put(
+            "/api/admin/xmins-overrides/10",
+            json={"override_mins": 25, "note": "returning"},
+        )
+        assert created.status_code == 200
+        assert created.json()["gameweek"] == 7
+        assert created.json()["scope"] == "next_gw"
+        assert created.json()["player_name"] == "Player 10"
+        assert created.json()["team_name"] == "Team 3"
+
+        updated = client.put(
+            "/api/admin/xmins-overrides/10",
+            json={"override_mins": 90, "scope": "all_gws", "gameweek": 7},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["override_mins"] == 90
+        assert updated.json()["scope"] == "all_gws"
+
+        invalid = client.put(
+            "/api/admin/xmins-overrides/10", json={"override_mins": 91}
+        )
+        assert invalid.status_code == 422
+        assert len(client.get("/api/admin/xmins-overrides").json()) == 1
+        assert client.delete("/api/admin/xmins-overrides/10").json() == {
+            "deleted": True
+        }
+
+        for player_id in (10, 11):
+            assert client.put(
+                f"/api/admin/xmins-overrides/{player_id}",
+                json={"override_mins": 0, "gameweek": 7},
+            ).status_code == 200
+        assert client.delete("/api/admin/xmins-overrides").json() == {"deleted": 2}

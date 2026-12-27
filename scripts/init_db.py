@@ -19,7 +19,17 @@ sys.path.insert(0, str(BACKEND_ROOT))
 load_dotenv(BACKEND_ROOT / ".env")
 
 # Import all models so create_all sees the complete application schema.
-from app.models import futureSquad, futureTransfer, plan, player, squad, team, transfer, user
+from app.models import (
+    futureSquad,
+    futureTransfer,
+    plan,
+    player,
+    squad,
+    team,
+    transfer,
+    user,
+    xminsOverride,
+)
 from app.models.player import Player
 from app.models.team import Team
 from app.utils.database import Base
