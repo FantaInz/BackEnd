@@ -23,6 +23,7 @@ from app.models import futureSquad, futureTransfer, plan, player, squad, team, t
 from app.models.player import Player
 from app.models.team import Team
 from app.utils.database import Base
+from app.utils.player_availability import parse_availability
 
 FPL_BOOTSTRAP_URL = "https://fantasy.premierleague.com/api/bootstrap-static/"
 GAMEWEEK_COUNT = 38
@@ -68,7 +69,7 @@ def load_fpl_data() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 "price": int(element["now_cost"]),
                 "expectedPoints": [0] * gameweek_count,
                 "points": [],
-                "availability": int(element.get("chance_of_playing_this_round") or 0),
+                "availability": parse_availability(element),
             }
         )
 

@@ -1,5 +1,6 @@
 
 from app.models.player import Player
+from app.utils.player_availability import parse_availability
 import requests
 
 from decimal import Decimal
@@ -27,7 +28,7 @@ def get_players(URL):
         p.team_id=elem['team']
         p.price=int(elem['now_cost'])
         precision = Decimal('0.01')
-        p.availability=elem["chance_of_playing_this_round"] if elem["chance_of_playing_this_round"] is not None else 0
+        p.availability=parse_availability(elem)
         historyUrl=base_url+"element-summary/"+str(p.id)+"/"
         resp=requests.get(historyUrl).json()
         limit=int(resp["fixtures"][0]["event"])-1

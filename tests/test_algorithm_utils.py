@@ -10,7 +10,25 @@ from app.services.algorithm.utils import (
 from app.models.squad import Squad,Player
 import pandas as pd
 import numpy as np
+import pytest
 from decimal import Decimal
+
+
+@pytest.mark.parametrize(
+    ("element", "expected"),
+    [
+        ({"chance_of_playing_next_round": None, "status": "a"}, 100),
+        ({"chance_of_playing_next_round": None, "status": "i"}, 0),
+        ({"chance_of_playing_next_round": 75, "status": "d"}, 75),
+        ({"chance_of_playing_next_round": 0, "status": "s"}, 0),
+    ],
+)
+def test_parse_availability(element, expected):
+    from app.utils.player_availability import parse_availability
+
+    assert parse_availability(element) == expected
+
+
 def test_player_to_dict():
     player=Player(id=1,name="Jhon Doe",position=1,price=100,expectedPoints=[Decimal(2.1),Decimal(2.3),Decimal(3.4)]
                          ,points=[1,2,3],availability=50,team_id=1)
@@ -170,6 +188,61 @@ def test_player_price_sync_falls_back_to_cached_prices_on_network_error(
 
     assert playerRepository.sync_player_prices(None)=={}
     assert "using cached prices" in caplog.text
+
+
+def test_player_price_sync_updates_availability_from_fpl(monkeypatch):
+    from app.repositories import playerRepository
+
+    class MockResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "elements": [
+                    {
+                        "id": 1,
+                        "now_cost": 100,
+                        "cost_change_start": 2,
+                        "web_name": "Healthy",
+                        "chance_of_playing_next_round": None,
+                        "status": "a",
+                    }
+                ]
+            }
+
+    class MockScalars:
+        def all(self):
+            return [player]
+
+    class MockResult:
+        def scalars(self):
+            return MockScalars()
+
+    class MockSession:
+        committed = False
+
+        def execute(self, statement):
+            return MockResult()
+
+        def commit(self):
+            self.committed = True
+
+    class MockPlayer:
+        id = 1
+        price = 90
+        web_name = None
+        availability = 0
+
+    player = MockPlayer()
+    db = MockSession()
+    monkeypatch.setattr(
+        playerRepository.requests, "get", lambda *args, **kwargs: MockResponse()
+    )
+
+    assert playerRepository.sync_player_prices(db) == {1: 98}
+    assert player.availability == 100
+    assert db.committed
 
 
 def test_team_encoding():

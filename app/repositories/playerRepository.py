@@ -5,6 +5,7 @@ from app.views.user import UserSchemaCreate
 from app.models.player import Player
 from app.models.squad import Squad
 from app.utils.passwords import get_password_hash
+from app.utils.player_availability import parse_availability
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
 import requests
@@ -36,6 +37,9 @@ def sync_player_prices(db: Session):
     web_names = {
         int(element["id"]): element.get("web_name") or None for element in elements
     }
+    availabilities = {
+        int(element["id"]): parse_availability(element) for element in elements
+    }
     start_prices = {}
     for element in elements:
         try:
@@ -59,6 +63,7 @@ def sync_player_prices(db: Session):
     for player in players:
         player.price = prices[player.id]
         player.web_name = web_names[player.id]
+        player.availability = availabilities[player.id]
     db.commit()
     return start_prices
 
