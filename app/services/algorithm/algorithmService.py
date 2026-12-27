@@ -14,11 +14,16 @@ from app.views.optimizerConstrains import (
     ChipRecommendationRequest,
     ChipRecommendations,
     OptimizerConstrains,
+    SensitivityAnalysisRequest,
+    SensitivityAnalysisResponse,
 )
 from app.views.futureSquad import FutureSquadSchema
 from app.views.futureTransfer import FutureTransferSchema
 from app.views.player import PlayerSchema
 from decimal import Decimal
+import random
+import statistics
+
 from app.services.chips import (
     CHIP_NAMES,
     calculate_chip_status,
@@ -53,6 +58,27 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
     squad_obj, _, players_num, df, current_squad = _prepare_optimization(
         constrains, db, user
     )
+    _validate_planned_chips(constrains, squad_obj)
+    rival_eo = _get_rival_eo(constrains, squad_obj)
+
+    _, plan = _solve_prepared(
+        constrains,
+        squad_obj,
+        players_num,
+        df,
+        current_squad,
+        constrains.planned_chips,
+        db,
+        rival_eo=rival_eo,
+    )
+    for future_squad in plan.squads:
+        future_squad.active_chip = constrains.planned_chips.get(
+            future_squad.gameweek
+        )
+    return plan
+
+
+def _validate_planned_chips(constrains, squad_obj):
     first_gameweek = squad_obj.lastUpdate + 1
     last_gameweek = squad_obj.lastUpdate + constrains.weeks
     if any(
@@ -75,6 +101,8 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+
+def _get_rival_eo(constrains, squad_obj):
     rival_eo = constrains.rival_eo
     if (
         constrains.strategy_mode != "balanced"
@@ -89,8 +117,22 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
             raise HTTPException(
                 status_code=503, detail="Unable to retrieve Mini-League data"
             ) from error
+    return rival_eo
 
-    _, plan = _solve_prepared(
+
+def run_sensitivity_analysis(
+    constrains: SensitivityAnalysisRequest,
+    db: Session,
+    user: User,
+) -> SensitivityAnalysisResponse:
+    squad_obj, _, players_num, df, current_squad = _prepare_optimization(
+        constrains, db, user
+    )
+    _validate_planned_chips(constrains, squad_obj)
+    rival_eo = _get_rival_eo(constrains, squad_obj)
+    start_gw = squad_obj.lastUpdate + 1
+
+    baseline_solver, _ = _solve_prepared(
         constrains,
         squad_obj,
         players_num,
@@ -98,13 +140,114 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
         current_squad,
         constrains.planned_chips,
         db,
+        build_plan=False,
+        time_limit=2,
+        gap_rel=0.02,
         rival_eo=rival_eo,
     )
-    for future_squad in plan.squads:
-        future_squad.active_chip = constrains.planned_chips.get(
-            future_squad.gameweek
+    if baseline_solver.expected_points is None:
+        raise HTTPException(status_code=500, detail="Optimization did not return a score")
+
+    rng = random.Random(constrains.seed)
+    names = {
+        int(row.id): str(row.name)
+        for row in df.itertuples(index=False)
+    }
+    captain_counts = {}
+    transfer_in_counts = {}
+    transfer_out_counts = {}
+    starting_xi_counts = {}
+    points = []
+
+    for _ in range(constrains.n_runs):
+        perturbed_df = df.copy(deep=True)
+        perturbed_df["expectedPoints"] = [
+            [
+                float(value)
+                * rng.uniform(1 - constrains.noise_pct, 1 + constrains.noise_pct)
+                for value in forecasts
+            ]
+            for forecasts in df["expectedPoints"]
+        ]
+        solver, _, decisions = _solve_prepared(
+            constrains,
+            squad_obj,
+            players_num,
+            perturbed_df,
+            current_squad,
+            constrains.planned_chips,
+            db,
+            build_plan=False,
+            time_limit=2,
+            gap_rel=0.02,
+            rival_eo=rival_eo,
+            return_decisions=True,
         )
-    return plan
+        if solver.expected_points is None:
+            raise HTTPException(
+                status_code=500, detail="Optimization did not return a score"
+            )
+        points.append(float(solver.expected_points))
+
+        player_ids = solver.player_ids
+        captain_ids = decode_decision_array(
+            decisions["captain"][0], len(player_ids), player_ids
+        )
+        transfer_in_ids = decode_decision_array(
+            decisions["transfer_in"][0], len(player_ids), player_ids
+        )
+        transfer_out_ids = decode_decision_array(
+            decisions["transfer_out"][0], len(player_ids), player_ids
+        )
+        starting_xi_ids = decode_decision_array(
+            decisions["team"][0], len(player_ids), player_ids
+        )
+        _increment_counts(captain_counts, captain_ids)
+        _increment_counts(transfer_in_counts, transfer_in_ids)
+        _increment_counts(transfer_out_counts, transfer_out_ids)
+        _increment_counts(starting_xi_counts, starting_xi_ids)
+
+    return SensitivityAnalysisResponse(
+        start_gw=start_gw,
+        captain_stability=_build_stability(captain_counts, names, constrains.n_runs),
+        transfers_in_stability=_build_stability(
+            transfer_in_counts, names, constrains.n_runs
+        ),
+        transfers_out_stability=_build_stability(
+            transfer_out_counts, names, constrains.n_runs
+        ),
+        starting_xi_stability=_build_stability(
+            starting_xi_counts, names, constrains.n_runs
+        ),
+        objective_summary={
+            "baseline_points": float(baseline_solver.expected_points),
+            "mean_points": statistics.fmean(points),
+            "min_points": min(points),
+            "max_points": max(points),
+            "std_points": statistics.pstdev(points),
+        },
+        n_runs=constrains.n_runs,
+        noise_pct=constrains.noise_pct,
+    )
+
+
+def _increment_counts(counts, player_ids):
+    for player_id in player_ids:
+        counts[player_id] = counts.get(player_id, 0) + 1
+
+
+def _build_stability(counts, names, n_runs):
+    return [
+        {
+            "player_id": player_id,
+            "name": names[player_id],
+            "count": count,
+            "frequency": count / n_runs,
+        }
+        for player_id, count in sorted(
+            counts.items(), key=lambda item: (-item[1], item[0])
+        )
+    ]
 
 
 def _prepare_optimization(constrains, db, user):
@@ -181,6 +324,7 @@ def _solve_prepared(
     time_limit=5,
     gap_rel=0.01,
     rival_eo=None,
+    return_decisions=False,
 ):
     solver=Solver(
         df,
@@ -225,6 +369,13 @@ def _solve_prepared(
                 zip(solver.player_ids, solver.df.expectedPoints)
             ),
         )
+    if return_decisions:
+        return solver, plan, {
+            "transfer_in": transfer_in,
+            "transfer_out": transfer_out,
+            "captain": captain,
+            "team": team,
+        }
     return solver, plan
 
 

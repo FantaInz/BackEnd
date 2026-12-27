@@ -35,6 +35,38 @@ class OptimizerConstrains(BaseModel):
     )
 
 
+class SensitivityAnalysisRequest(OptimizerConstrains):
+    n_runs: int = Field(default=12, ge=3, le=30)
+    noise_pct: float = Field(default=0.12, ge=0.01, le=0.30)
+    seed: int | None = 42
+
+
+class StabilityEntry(BaseModel):
+    player_id: int
+    name: str
+    count: int
+    frequency: float
+
+
+class ObjectiveSummary(BaseModel):
+    baseline_points: float
+    mean_points: float
+    min_points: float
+    max_points: float
+    std_points: float
+
+
+class SensitivityAnalysisResponse(BaseModel):
+    start_gw: int
+    captain_stability: list[StabilityEntry]
+    transfers_in_stability: list[StabilityEntry]
+    transfers_out_stability: list[StabilityEntry]
+    starting_xi_stability: list[StabilityEntry]
+    objective_summary: ObjectiveSummary
+    n_runs: int
+    noise_pct: float
+
+
 class ChipRecommendationRequest(BaseModel):
     weeks: int = Field(ge=1, le=38)
     must_have: list[int] = Field(default_factory=list)
