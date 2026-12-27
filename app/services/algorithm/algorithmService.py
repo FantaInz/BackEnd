@@ -142,6 +142,8 @@ def _solve_prepared(
         planned_chips,
         time_limit=time_limit,
         gap_rel=gap_rel,
+        ft_value=constrains.ft_value,
+        bank_value=constrains.bank_value,
     )
     status, transfer_in, transfer_out, captain, subs, team, squad, free = (
         solver.solve(constrains.must_have,constrains.cant_have)

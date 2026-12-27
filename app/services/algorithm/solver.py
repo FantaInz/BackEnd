@@ -21,6 +21,8 @@ class Solver:
         planned_chips=None,
         time_limit=5,
         gap_rel=0.01,
+        ft_value=1.5,
+        bank_value=0.05,
     ):
         self.df=df
         self.current_squad=current_squad
@@ -35,7 +37,10 @@ class Solver:
         self.planned_chips = planned_chips or {}
         self.time_limit = time_limit
         self.gap_rel = gap_rel
+        self.ft_value = ft_value
+        self.bank_value = bank_value
         self.expected_points = None
+        self.objective_value = None
         self._expected_points_matrix = None
         self.player_ids = df.id.tolist()
         self._original_df = df.reset_index(drop=True).copy()
@@ -216,15 +221,23 @@ class Solver:
                 model += squad[pool_index] == 0
 
     def add_free_transfer_constrains(
-        self, model, free, cumFree, week, preserve_free_transfers=False
+        self, model, free, available_free_transfers, week,
+        preserve_free_transfers=False
     ):
+        free_used = pulp.lpSum(free)
         if preserve_free_transfers:
-            model += sum(free) == 0
-            return cumFree
-        max_free=self.freeTransfers+week
-        model+=sum(free)<=5
-        model+=sum(free)+cumFree<=max_free
-        return cumFree+sum(free)
+            model += free_used == 0
+        model += free_used <= available_free_transfers
+
+        capped = pulp.LpVariable(f"ft_capped_{week}", cat="Binary")
+        next_free_transfers = pulp.LpVariable(
+            f"ft_end_{week}", lowBound=0, upBound=5, cat="Integer"
+        )
+        before_cap = available_free_transfers - free_used + 1
+        model += before_cap <= 5 + capped
+        model += before_cap >= 6 * capped
+        model += next_free_transfers == before_cap - capped
+        return next_free_transfers
 
 
     def solve(self,must_have=[],cant_have=[]):
@@ -238,7 +251,7 @@ class Solver:
         budget=self.budget
         team_all=[]
         squad_all=[]
-        cumFreeTransfers=0
+        free_transfers = self.freeTransfers
         for week in range(self.weeks):
             gameweek = self.currentWeek + week + 1
             chip = self.planned_chips.get(gameweek)
@@ -262,10 +275,10 @@ class Solver:
             new_budget=self.add_transfer_constrains(model,free_in,transfer_out,transfer_in,budget,week)
             expected_points = self.extract_expected_points(week+self.currentWeek)
             self.add_positions_and_pl_teams_constrains(model,squad,subs,team,captain,week)
-            cumFreeTransfers = self.add_free_transfer_constrains(
+            free_transfers = self.add_free_transfer_constrains(
                 model,
                 free_in,
-                cumFreeTransfers,
+                free_transfers,
                 week,
                 preserve_free_transfers=chip in ("wildcard", "freehit"),
             )
@@ -287,13 +300,19 @@ class Solver:
                 current_squad=squad
                 budget=new_budget
 
-        model+=cum_obj,"Objective"
+        objective = (
+            cum_obj
+            + self.ft_value * free_transfers
+            + (self.bank_value / 10.0) * budget
+        )
+        model+=objective,"Objective"
         status = model.solve(
             pulp.PULP_CBC_CMD(
                 msg=False, timeLimit=self.time_limit, gapRel=self.gap_rel
             )
         )
         self.expected_points = pulp.value(cum_obj)
+        self.objective_value = pulp.value(objective)
         return status,transfer_in_all,transfer_out_all,captain_all,subs_all,team_all,squad_all,free_in_all
 
     def add_team_cost_constrain(self,model,squad,subs):

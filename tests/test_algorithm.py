@@ -8,6 +8,7 @@ from app.services.algorithm.solver import Solver
 from app.models.transfer import Transfer
 from app.views.optimizerConstrains import ChipRecommendationRequest
 from app.services.algorithm import algorithmService
+import pytest
 
 
 def dummy_data_init():
@@ -529,6 +530,125 @@ def test_freehit_restores_the_previous_squad_next_week():
         for week in range(2)
     )
     assert solver.expected_points == no_hit_score
+
+
+@pytest.mark.parametrize("chip", ["wildcard", "freehit"])
+def test_transfer_chips_preserve_free_transfers_up_to_the_five_transfer_cap(chip):
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    for player in players:
+        player.expectedPoints = [Decimal(0), Decimal(0)]
+    df = create_players_dataframe(players, squad)
+    solver = Solver(
+        df,
+        encode_squad(len(players), squad),
+        len(players),
+        100,
+        4,
+        2,
+        0,
+        {1: chip},
+        ft_value=1.0,
+        bank_value=0.0,
+    )
+
+    status, *_ = solver.solve()
+
+    assert status == 1
+    assert solver.expected_points == 0
+    assert solver.objective_value == 5
+
+
+def test_solver_can_trade_last_week_points_for_a_retained_free_transfer():
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    for player in players:
+        player.expectedPoints = [Decimal(0)]
+    players[2].expectedPoints = [Decimal(10)]
+    players.append(
+        Player(
+            id=16,
+            name="slightly-better-goalkeeper",
+            position=1,
+            price=5,
+            points=[0],
+            expectedPoints=[Decimal("0.3")],
+            team_id=6,
+            availability=1,
+        )
+    )
+    df = create_players_dataframe(players, squad)
+    current_squad = encode_squad(len(players), squad)
+
+    no_ft_value_solver = Solver(
+        df, current_squad, len(players), 100, 1, 1, 0, ft_value=0.0
+    )
+    no_ft_value_status, no_ft_value_transfers, *_ = no_ft_value_solver.solve()
+    ft_value_solver = Solver(
+        df, current_squad, len(players), 100, 1, 1, 0, ft_value=1.5
+    )
+    ft_value_status, ft_value_transfers, *_ = ft_value_solver.solve()
+
+    assert no_ft_value_status == ft_value_status == 1
+    assert no_ft_value_transfers[0][15].value() == 1
+    assert ft_value_transfers[0][15].value() == 0
+    assert no_ft_value_solver.expected_points == pytest.approx(20.3)
+    assert ft_value_solver.expected_points == 20
+    assert ft_value_solver.objective_value == 23.5
+
+
+def test_solver_prefers_a_cheaper_player_when_budget_has_value():
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    for player in players:
+        player.expectedPoints = [Decimal(0)]
+    players.extend(
+        [
+            Player(
+                id=16,
+                name="cheaper-goalkeeper",
+                position=1,
+                price=51,
+                points=[0],
+                expectedPoints=[Decimal(0)],
+                team_id=6,
+                availability=1,
+            ),
+            Player(
+                id=17,
+                name="more-expensive-goalkeeper",
+                position=1,
+                price=80,
+                points=[0],
+                expectedPoints=[Decimal(0)],
+                team_id=7,
+                availability=1,
+            ),
+        ]
+    )
+    df = create_players_dataframe(players, squad)
+    current_squad = encode_squad(len(players), squad)
+    solver = Solver(
+        df,
+        current_squad,
+        len(players),
+        100,
+        1,
+        1,
+        0,
+        bank_value=0.05,
+    )
+
+    status, transfer_in, *_ = solver.solve(cant_have=[0])
+
+    assert status == 1
+    assert transfer_in[0][15].value() == 1
+    assert transfer_in[0][16].value() == 0
+    assert solver.expected_points == 0
+    assert solver.objective_value == pytest.approx(1.5 + 0.05 * (100 + 5 - 51) / 10)
 
 
 def test_solver_prefilters_players_and_keeps_required_players():

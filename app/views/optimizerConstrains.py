@@ -15,6 +15,16 @@ class OptimizerConstrains(BaseModel):
         description="Optional player selling prices in FPL tenths of a million.",
     )
     planned_chips: dict[int, ChipName] = Field(default_factory=dict)
+    ft_value: float = Field(
+        default=1.5,
+        ge=0,
+        description="Points awarded per free transfer retained after the horizon.",
+    )
+    bank_value: float = Field(
+        default=0.05,
+        ge=0,
+        description="Points awarded per 1.0m left in the bank after the horizon.",
+    )
 
 
 class ChipRecommendationRequest(BaseModel):
@@ -24,6 +34,16 @@ class ChipRecommendationRequest(BaseModel):
     sell_prices: dict[int, Annotated[int, Field(ge=0)]] = Field(
         default_factory=dict,
         description="Optional player selling prices in FPL tenths of a million.",
+    )
+    ft_value: float = Field(
+        default=1.5,
+        ge=0,
+        description="Points awarded per free transfer retained after the horizon.",
+    )
+    bank_value: float = Field(
+        default=0.05,
+        ge=0,
+        description="Points awarded per 1.0m left in the bank after the horizon.",
     )
 
 
