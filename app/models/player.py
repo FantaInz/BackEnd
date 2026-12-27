@@ -17,6 +17,9 @@ class Player(Base):
     position:int=Column(Integer,nullable=False)
     price:int=Column(Integer,nullable=False)
     expectedPoints:list[Decimal] = Column(MutableList.as_mutable(ARRAY(DECIMAL(4,2))),nullable=False)
+    expectedPointsWithoutXMins:list[Decimal]|None = Column(
+        MutableList.as_mutable(ARRAY(DECIMAL(4,2))), nullable=True
+    )
     points:list[int] = Column(MutableList.as_mutable(ARRAY(Integer)),nullable=False)
     availability:int=Column(Integer,nullable=False)
     def to_dict(self):
@@ -27,6 +30,7 @@ class Player(Base):
             "position": self.position,
             "price": self.price,
             "expectedPoints": self.expectedPoints,
+            "expectedPointsWithoutXMins": self.expectedPointsWithoutXMins,
             "availability": self.availability
         }
 

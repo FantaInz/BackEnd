@@ -42,10 +42,8 @@ def search_players(
     prediction_weeks = (
         max(
             (len(forecasts) for forecasts in player_df.get("expectedPoints", [])),
-            default=current_gameweek,
+            default=0,
         )
-        - current_gameweek
-        + 1
     )
     adjusted_df = apply_xmins_overrides(
         player_df,

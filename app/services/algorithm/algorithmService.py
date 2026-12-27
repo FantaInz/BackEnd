@@ -165,7 +165,7 @@ def apply_xmins_overrides(
         else get_overrides_for_gameweek(db, start_gw)
     )
     return apply_xmins_override_predictions(
-        df, active_overrides, start_gw, weeks
+        df, active_overrides, start_gw, weeks, gameweek_offset=start_gw - 1
     )
 
 

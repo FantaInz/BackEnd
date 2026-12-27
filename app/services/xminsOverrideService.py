@@ -77,6 +77,7 @@ def apply_xmins_overrides(
     weeks,
     fallback_df=None,
     include_override_flag=False,
+    gameweek_offset=0,
 ):
     if not overrides or "expectedPoints" not in df.columns:
         return df
@@ -95,18 +96,31 @@ def apply_xmins_overrides(
             continue
 
         forecasts = list(adjusted_df.iloc[row]["expectedPoints"])
+        first_prediction_index = gameweek_offset
         last_offset = (
             weeks
             if override.scope == "all_gws"
             else min(1, weeks)
         )
         for offset in range(last_offset):
-            prediction_index = start_gw - 1 + offset
+            prediction_index = first_prediction_index + offset
             if prediction_index >= len(forecasts):
                 continue
 
             if override.override_mins == 0:
                 forecasts[prediction_index] = 0.0
+                continue
+
+            points_without_xmins = None
+            if "expectedPointsWithoutXMins" in adjusted_df.columns:
+                points_without_xmins = _forecast_value(
+                    adjusted_df.iloc[row]["expectedPointsWithoutXMins"],
+                    prediction_index,
+                )
+            if points_without_xmins is not None and points_without_xmins > 0:
+                forecasts[prediction_index] = (
+                    points_without_xmins * override.override_mins / 90.0
+                )
                 continue
 
             points_if_90 = None

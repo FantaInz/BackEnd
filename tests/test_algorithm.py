@@ -802,7 +802,7 @@ def test_xmins_override_zero_only_changes_next_gameweek():
     )
 
     adjusted = algorithmService.apply_xmins_override_predictions(
-        df, [override], start_gw=2, weeks=2
+        df, [override], start_gw=2, weeks=2, gameweek_offset=1
     )
 
     assert adjusted.iloc[0]["expectedPoints"] == [8.0, 0.0, 5.0]
@@ -816,7 +816,7 @@ def test_xmins_override_zero_with_all_gameweeks_clears_horizon():
     override = SimpleNamespace(player_id=4, override_mins=0.0, scope="all_gws")
 
     adjusted = algorithmService.apply_xmins_override_predictions(
-        df, [override], start_gw=2, weeks=2
+        df, [override], start_gw=2, weeks=2, gameweek_offset=1
     )
 
     assert adjusted.iloc[0]["expectedPoints"] == [8.0, 0.0, 0.0]
@@ -846,7 +846,7 @@ def test_xmins_override_ninety_minutes_uses_fallback_for_zero_baseline():
     )
 
     adjusted = algorithmService.apply_xmins_override_predictions(
-        df, [override], start_gw=2, weeks=1
+        df, [override], start_gw=2, weeks=1, gameweek_offset=1
     )
 
     assert adjusted.iloc[0]["expectedPoints"] == [3.0, 3.0]

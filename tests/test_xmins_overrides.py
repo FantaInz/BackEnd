@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+import pandas as pd
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -16,6 +17,7 @@ from app.models.player import Player
 from app.models.team import Team
 from app.repositories import xminsOverrideRepository
 from app.services import chips as chips_service
+from app.services.xminsOverrideService import apply_xmins_overrides
 from app.utils.database import get_db
 from app.views.xminsOverride import XMinsOverrideUpsert
 
@@ -83,6 +85,63 @@ def test_repository_upsert_read_delete_and_clear(db_session):
 def test_override_minutes_validation_rejects_values_outside_range(minutes):
     with pytest.raises(ValidationError):
         XMinsOverrideUpsert(override_mins=minutes)
+
+
+def test_all_gameweeks_use_unadjusted_predictions_from_index_zero():
+    df = pd.DataFrame(
+        [
+            {
+                "id": 10,
+                "expectedPoints": [0.0, 0.0, 0.44, 0.43],
+                "expectedPointsWithoutXMins": [4.5, 4.1, 3.9, 4.2],
+            }
+        ]
+    )
+    override = SimpleNamespace(
+        player_id=10, override_mins=90.0, scope="all_gws"
+    )
+
+    adjusted = apply_xmins_overrides(df, [override], start_gw=4, weeks=4)
+
+    assert adjusted.iloc[0]["expectedPoints"] == [4.5, 4.1, 3.9, 4.2]
+
+
+def test_next_gameweek_scales_unadjusted_prediction_without_shifting():
+    df = pd.DataFrame(
+        [
+            {
+                "id": 10,
+                "expectedPoints": [0.0, 0.0, 0.44, 0.43],
+                "expectedPointsWithoutXMins": [4.5, 4.1, 3.9, 4.2],
+            }
+        ]
+    )
+    override = SimpleNamespace(
+        player_id=10, override_mins=60.0, scope="next_gw"
+    )
+
+    adjusted = apply_xmins_overrides(df, [override], start_gw=4, weeks=4)
+
+    assert adjusted.iloc[0]["expectedPoints"] == [3.0, 0.0, 0.44, 0.43]
+
+
+def test_zero_minutes_sets_next_gameweek_prediction_to_zero():
+    df = pd.DataFrame(
+        [
+            {
+                "id": 10,
+                "expectedPoints": [0.0, 0.0, 0.44, 0.43],
+                "expectedPointsWithoutXMins": [4.5, 4.1, 3.9, 4.2],
+            }
+        ]
+    )
+    override = SimpleNamespace(
+        player_id=10, override_mins=0.0, scope="next_gw"
+    )
+
+    adjusted = apply_xmins_overrides(df, [override], start_gw=4, weeks=4)
+
+    assert adjusted.iloc[0]["expectedPoints"] == [0.0, 0.0, 0.44, 0.43]
 
 
 def test_repository_rejects_minutes_outside_range(db_session):
@@ -158,6 +217,7 @@ def test_predictions_endpoint_returns_adjusted_points_and_override_flag(
         position=4,
         price=100,
         expectedPoints=[0, 0, 0],
+        expectedPointsWithoutXMins=[4.5, 4.1, 3.9],
         points=[2, 4, 1],
         availability=0,
         team=Team(id=3, name="Team 3"),
@@ -211,5 +271,5 @@ def test_predictions_endpoint_returns_adjusted_points_and_override_flag(
 
     assert response.status_code == 200
     result = response.json()["players"][0]
-    assert [float(value) for value in result["expectedPoints"]] == [0, 4, 0]
+    assert [float(value) for value in result["expectedPoints"]] == [4.5, 0, 0]
     assert result["has_xmins_override"] is True

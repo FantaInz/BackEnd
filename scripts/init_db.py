@@ -98,6 +98,10 @@ def main() -> None:
                 "ALTER TABLE players ADD COLUMN IF NOT EXISTS web_name VARCHAR"
             )
             connection.exec_driver_sql(
+                'ALTER TABLE players ADD COLUMN IF NOT EXISTS '
+                '"expectedPointsWithoutXMins" NUMERIC(4, 2)[]'
+            )
+            connection.exec_driver_sql(
                 'ALTER TABLE "futureSquads" '
                 "ADD COLUMN IF NOT EXISTS active_chip VARCHAR"
             )
