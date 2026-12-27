@@ -31,6 +31,7 @@ class _LeagueCache:
 
 _CACHE: dict[tuple[int, int], _LeagueCache] = {}
 _LATEST_GW_CACHE: dict[int, tuple[float, int]] = {}
+_USER_LEAGUES_CACHE: dict[int, tuple[float, list[dict]]] = {}
 _CACHE_LOCK = threading.RLock()
 
 
@@ -65,6 +66,31 @@ def _get_latest_gameweek(league_id: int) -> int:
         latest_gw,
     )
     return latest_gw
+
+
+def get_user_leagues(entry_id: int) -> list[dict]:
+    with _CACHE_LOCK:
+        cached = _USER_LEAGUES_CACHE.get(entry_id)
+        if cached is not None and cached[0] > time.monotonic():
+            return cached[1]
+
+        payload = _get_json(f"{FPL_API_URL}entry/{entry_id}/")
+        leagues = [
+            {
+                "id": int(league["id"]),
+                "name": league["name"],
+                "league_type": league["league_type"],
+                "entry_rank": league["entry_rank"],
+                "entry_last_rank": league["entry_last_rank"],
+            }
+            for league in payload["leagues"]["classic"]
+        ]
+        leagues.sort(key=lambda league: league["league_type"] != "x")
+        _USER_LEAGUES_CACHE[entry_id] = (
+            time.monotonic() + CACHE_TTL_SECONDS,
+            leagues,
+        )
+        return leagues
 
 
 def _load_manager_data(entry_id: int, latest_gw: int) -> _ManagerData:

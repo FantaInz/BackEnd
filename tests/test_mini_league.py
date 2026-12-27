@@ -1,3 +1,4 @@
+from app.controllers import miniLeagueController
 from app.services import miniLeagueService
 
 
@@ -15,6 +16,79 @@ class _Response:
 def _reset_cache():
     miniLeagueService._CACHE.clear()
     miniLeagueService._LATEST_GW_CACHE.clear()
+    miniLeagueService._USER_LEAGUES_CACHE.clear()
+
+
+def test_get_user_classic_leagues_returns_private_leagues_first(monkeypatch):
+    _reset_cache()
+    entry_id = 123
+    requested_urls = []
+    payload = {
+        "leagues": {
+            "classic": [
+                {
+                    "id": 2,
+                    "name": "Overall",
+                    "league_type": "s",
+                    "entry_rank": 20,
+                    "entry_last_rank": 18,
+                },
+                {
+                    "id": 1,
+                    "name": "Private league",
+                    "league_type": "x",
+                    "entry_rank": 3,
+                    "entry_last_rank": 4,
+                },
+            ]
+        }
+    }
+
+    def fake_get(url, timeout):
+        assert timeout == 8
+        requested_urls.append(url)
+        return _Response(payload)
+
+    monkeypatch.setattr(miniLeagueService.requests, "get", fake_get)
+
+    leagues = miniLeagueService.get_user_leagues(entry_id)
+
+    assert requested_urls == [
+        f"https://fantasy.premierleague.com/api/entry/{entry_id}/"
+    ]
+    assert leagues == [
+        {
+            "id": 1,
+            "name": "Private league",
+            "league_type": "x",
+            "entry_rank": 3,
+            "entry_last_rank": 4,
+        },
+        {
+            "id": 2,
+            "name": "Overall",
+            "league_type": "s",
+            "entry_rank": 20,
+            "entry_last_rank": 18,
+        },
+    ]
+    assert miniLeagueService.get_user_leagues(entry_id) == leagues
+    assert len(requested_urls) == 1
+
+
+def test_user_classic_leagues_endpoint_filters_private_by_default(monkeypatch):
+    leagues = [
+        {"id": 1, "league_type": "x"},
+        {"id": 2, "league_type": "s"},
+    ]
+    monkeypatch.setattr(
+        miniLeagueController, "get_user_leagues", lambda entry_id: leagues
+    )
+
+    assert miniLeagueController.get_user_classic_leagues(123) == [leagues[0]]
+    assert miniLeagueController.get_user_classic_leagues(
+        123, private_only=False
+    ) == leagues
 
 
 def test_large_league_only_analyzes_max_rivals(monkeypatch):
