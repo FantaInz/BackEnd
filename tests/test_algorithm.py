@@ -2,6 +2,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pandas as pd
+import pulp
 from fastapi import HTTPException
 
 from app.models.player import Player
@@ -610,6 +611,97 @@ def test_wildcard_waives_hits_for_five_transfers():
             for i in range(len(players))
         )
     )
+
+
+@pytest.mark.parametrize("chip", ["wildcard", "freehit"])
+@pytest.mark.parametrize("chip_week", [1, 2])
+def test_transfer_chip_never_buys_and_sells_same_player(chip, chip_week):
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    players.append(
+        Player(
+            id=16, name="target", position=1, price=5, points=[0],
+            expectedPoints=[Decimal(20), Decimal(20)], team_id=6, availability=1,
+        )
+    )
+    df = create_players_dataframe(players, squad)
+    df.loc[:14, "sell_price"] = 4
+    # A negative bank value makes fictitious transfers strictly advantageous.
+    solver = Solver(
+        df, encode_squad(len(players), squad), len(players), 100, 1, 2, 0,
+        {chip_week: chip}, bank_value=-1,
+    )
+
+    status, transfers_in, transfers_out, *_ = solver.solve()
+
+    assert status == 1
+    assert transfers_in[chip_week - 1][15].value() == 1 or (
+        chip_week == 2 and transfers_in[0][15].value() == 1
+    )
+    for week in range(2):
+        bought = {
+            player_id for player_id, decision in zip(solver.player_ids, transfers_in[week])
+            if decision.value() == 1
+        }
+        sold = {
+            player_id for player_id, decision in zip(solver.player_ids, transfers_out[week])
+            if decision.value() == 1
+        }
+        assert bought.isdisjoint(sold)
+
+
+@pytest.mark.parametrize("chip", ["wildcard", "freehit", None])
+@pytest.mark.parametrize("week", [0, 1])
+def test_solver_rejects_forced_simultaneous_buy_and_sell(monkeypatch, chip, week):
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    solver = Solver(
+        create_players_dataframe(players, squad),
+        encode_squad(len(players), squad),
+        len(players), 100, 1, 2, 0,
+        {week + 1: chip} if chip else {},
+    )
+    original_solve = pulp.LpProblem.solve
+
+    def solve_with_conflicting_transfers(model, *args, **kwargs):
+        variables = model.variablesDict()
+        model += variables[f"paid_in_0_{week}"] == 1
+        model += variables[f"transfer_out_0_{week}"] == 1
+        return original_solve(model, *args, **kwargs)
+
+    monkeypatch.setattr(pulp.LpProblem, "solve", solve_with_conflicting_transfers)
+
+    status, *_ = solver.solve()
+
+    assert status == pulp.LpStatusInfeasible
+
+
+def test_decode_future_transfer_removes_overlapping_players(monkeypatch):
+    monkeypatch.setattr(
+        algorithmService, "decode_decision_array",
+        lambda decisions, player_num, player_ids: decisions,
+    )
+    monkeypatch.setattr(
+        algorithmService, "_player_schema_with_expected_points",
+        lambda player, expected_points: algorithmService.PlayerSchema(id=player.id),
+    )
+
+    def execute(query):
+        ids = next(iter(query.compile().params.values()))
+        return SimpleNamespace(
+            scalars=lambda: SimpleNamespace(
+                all=lambda: [SimpleNamespace(id=player_id) for player_id in ids]
+            )
+        )
+
+    transfer = algorithmService.decode_future_transfer(
+        SimpleNamespace(execute=execute), [1, 2], [2, 3], 3, 0, 0
+    )
+
+    assert [player.id for player in transfer.transfer_in] == [1]
+    assert [player.id for player in transfer.transfer_out] == [3]
 
 
 @pytest.mark.parametrize("chip", ["wildcard", "freehit"])

@@ -341,6 +341,7 @@ class Solver:
             #out only of current squad
             for i in range(self.playerNum):
                 model+=current_squad[i]-transfer_out[i]>=0
+                model += transfer_in[i] + transfer_out[i] <= 1
             transfer_cap = self.max_transfers_per_gw.get(gameweek)
             if transfer_cap is not None and chip not in ("wildcard", "freehit"):
                 model += pulp.lpSum(transfer_in) <= transfer_cap

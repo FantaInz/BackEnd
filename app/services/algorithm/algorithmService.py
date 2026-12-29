@@ -24,6 +24,7 @@ from app.views.player import PlayerSchema
 from decimal import Decimal
 import random
 import statistics
+import logging
 
 from app.services.chips import (
     CHIP_NAMES,
@@ -48,6 +49,7 @@ OPTIMIZATION_FAILED_DETAIL = (
     "Nie można znaleźć rozwiązania spełniającego wszystkie ograniczenia "
     "(sprawdź must-have, budżet, limity transferów i maks. 3 graczy z jednego klubu)."
 )
+logger = logging.getLogger("uvicorn.error")
 
 def get_dream_team(db:Session,week):
     result = db.execute(select(Player).order_by(Player.id))
@@ -571,13 +573,22 @@ def decode_future_transfer(
     future_transfer = FutureTransferSchema()
     future_transfer.gameweek = currentWeek + week + 1
     f_transfer_in = decode_decision_array(transfer_in, playerNum, player_ids)
+    f_transfer_out = decode_decision_array(transfer_out, playerNum, player_ids)
+    overlap = set(f_transfer_in) & set(f_transfer_out)
+    if overlap:
+        logger.warning(
+            "Removing simultaneous purchases and sales in gameweek %s for players %s",
+            future_transfer.gameweek,
+            sorted(overlap),
+        )
+        f_transfer_in = [player_id for player_id in f_transfer_in if player_id not in overlap]
+        f_transfer_out = [player_id for player_id in f_transfer_out if player_id not in overlap]
     f_transfer_in_obj = db.execute(select(Player).filter(Player.id.in_(f_transfer_in))).scalars().all()
     future_transfer.transfer_in = [
         _player_schema_with_expected_points(tran_in, expected_points_by_player)
         for tran_in in f_transfer_in_obj
     ]
 
-    f_transfer_out = decode_decision_array(transfer_out, playerNum, player_ids)
     f_transfer_out_obj = db.execute(select(Player).filter(Player.id.in_(f_transfer_out))).scalars().all()
     future_transfer.transfer_out = [
         _player_schema_with_expected_points(tran_out, expected_points_by_player)
