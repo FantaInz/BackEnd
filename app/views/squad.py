@@ -8,6 +8,8 @@ class SquadSchema(BaseModel):
     transferBudget:int|None=None
     freeTransfers:int|None=None
     lastUpdate:int|None=None
+    captainId:int|None =None
+    viceCaptainId:int|None =None
     players:list[PlayerSchema]|None=None
     transfers:list[TransferSchema]|None=None
 
@@ -19,6 +21,8 @@ class SquadSchema(BaseModel):
         squadSchema.transferBudget=model.transferBudget
         squadSchema.freeTransfers=model.freeTransfers
         squadSchema.lastUpdate=model.lastUpdate
+        squadSchema.captainId=getattr(model, "captain_id", None)
+        squadSchema.viceCaptainId=getattr(model, "vice_captain_id", None)
         pick_positions = getattr(model, "pick_positions", {})
         squadSchema.players = []
         for player in model.players:

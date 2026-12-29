@@ -9,6 +9,16 @@ from app.models.user import User
 baseUrl="https://fantasy.premierleague.com/api/"
 
 
+def get_pick_captain_ids(picks):
+    captain_id = next(
+        (pick["element"] for pick in picks if pick.get("is_captain")), None
+    )
+    vice_captain_id = next(
+        (pick["element"] for pick in picks if pick.get("is_vice_captain")), None
+    )
+    return captain_id, vice_captain_id
+
+
 def update_or_create_squad(squad_id,user:User, db: Session):
     if user.squad_id is not None and user.squad_id!=squad_id:
         raise HTTPException(status_code=403, detail="User does not have access to this squad")
@@ -32,6 +42,7 @@ def update_or_create_squad(squad_id,user:User, db: Session):
 
 
     members = squadResponse["picks"]
+    captain_id, vice_captain_id = get_pick_captain_ids(members)
     squad.players = []
     pick_positions = {}
     for member in members:
@@ -60,6 +71,8 @@ def update_or_create_squad(squad_id,user:User, db: Session):
     db.refresh(user)
     db.refresh(squad)
     squad.pick_positions = pick_positions
+    squad.captain_id = captain_id
+    squad.vice_captain_id = vice_captain_id
     return squad
 
 
