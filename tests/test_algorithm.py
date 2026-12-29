@@ -2,6 +2,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pandas as pd
+from fastapi import HTTPException
 
 from app.models.player import Player
 from app.models.squad import Squad
@@ -354,6 +355,123 @@ def test_alg_must_have_will_join():
     assert status == 1
     assert transfer_in[0][15].value() ==1
     assert squad[0][15].value() ==1
+
+
+@pytest.mark.parametrize(
+    ("caps", "chips", "first_transfer_week"),
+    [
+        ({1: 0}, {}, 1),
+        ({1: 0, 2: 0}, {}, 2),
+        ({1: 0}, {1: "wildcard"}, 0),
+        ({1: 0}, {1: "freehit"}, 0),
+        ({1: 0, 2: 0}, {2: "wildcard"}, 1),
+        ({1: 0, 2: 0}, {2: "freehit"}, 1),
+    ],
+)
+def test_must_have_joins_at_first_allowed_transfer_week(caps, chips, first_transfer_week):
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    for player in players:
+        player.expectedPoints = [Decimal(1)] * 3
+    players.append(
+        Player(
+            id=16, name="required", position=1, price=5, points=[0],
+            expectedPoints=[Decimal(0)] * 3, team_id=6, availability=1,
+        )
+    )
+    solver = Solver(
+        create_players_dataframe(players, squad),
+        encode_squad(len(players), squad),
+        len(players), 100, 1, 3, 0,
+        planned_chips=chips,
+        max_transfers_per_gw=caps,
+    )
+
+    status, transfers, _, _, _, _, squads, _ = solver.solve([0, 15])
+
+    assert status == 1
+    assert all(week[0].value() == 1 for week in squads)
+    assert all(transfers[week][15].value() == 0 for week in range(first_transfer_week))
+    assert transfers[first_transfer_week][15].value() == 1
+    assert all(squads[week][15].value() == 1 for week in range(first_transfer_week, 3))
+
+
+def test_must_have_outside_squad_rejected_when_all_transfers_blocked():
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    players.append(
+        Player(
+            id=16, name="required", position=1, price=5, points=[0],
+            expectedPoints=[Decimal(1)] * 2, team_id=6, availability=1,
+        )
+    )
+    solver = Solver(
+        create_players_dataframe(players, squad),
+        encode_squad(len(players), squad),
+        len(players), 100, 1, 2, 0,
+        max_transfers_per_gw={1: 0, 2: 0},
+    )
+
+    with pytest.raises(HTTPException) as error:
+        solver.solve([15])
+
+    assert error.value.status_code == 400
+    assert error.value.detail
+
+    status, _, _, _, _, _, squads, _ = solver.solve([0])
+    assert status == 1
+    assert all(week[0].value() == 1 for week in squads)
+
+
+def test_infeasible_must_have_constraints_return_http_400():
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    players.append(
+        Player(
+            id=16, name="fourth-from-club", position=2, price=5, points=[0],
+            expectedPoints=[Decimal(1)] * 2, team_id=1, availability=1,
+        )
+    )
+    constrains = ChipRecommendationRequest(
+        weeks=1, must_have=[0, 1, 2, 15]
+    )
+
+    with pytest.raises(HTTPException) as error:
+        algorithmService._solve_prepared(
+            constrains,
+            SimpleNamespace(transferBudget=100, freeTransfers=1, lastUpdate=0),
+            len(players),
+            create_players_dataframe(players, squad),
+            encode_squad(len(players), squad),
+            {},
+            None,
+            build_plan=False,
+        )
+
+    assert error.value.status_code == 400
+    assert error.value.detail == (
+        "Nie można znaleźć rozwiązania spełniającego wszystkie ograniczenia "
+        "(sprawdź must-have, budżet, limity transferów i maks. 3 graczy z jednego klubu)."
+    )
+
+
+@pytest.mark.parametrize("status", [-1, 0])
+def test_dream_team_nonoptimal_status_returns_http_400(monkeypatch, status):
+    result = SimpleNamespace(scalars=lambda: SimpleNamespace(all=dummy_data_init))
+    db = SimpleNamespace(execute=lambda query: result)
+    monkeypatch.setattr(
+        Solver, "get_best_squad", lambda self, week: (status, None, None, None, None)
+    )
+
+    with pytest.raises(HTTPException) as error:
+        algorithmService.get_dream_team(db, 1)
+
+    assert error.value.status_code == 400
+    assert error.value.detail == algorithmService.OPTIMIZATION_FAILED_DETAIL
+
 
 def test_alg_cat_have_wont_join():
     squadD = Squad()

@@ -2,6 +2,7 @@ import pulp
 import numpy as np
 import pandas as pd
 import sys
+from fastapi import HTTPException
 
 from app.services.algorithm.utils import get_decision_array
 
@@ -250,6 +251,30 @@ class Solver:
 
     def solve(self,must_have=[],cant_have=[]):
         self._filter_player_pool(must_have, cant_have)
+        current_must_have = [
+            index for index in must_have
+            if self.current_squad[self._original_to_pool_index[index]]
+        ]
+        new_must_have = [
+            index for index in must_have
+            if not self.current_squad[self._original_to_pool_index[index]]
+        ]
+        first_allowed_week = 0
+        if new_must_have:
+            first_allowed_week = next(
+                (
+                    week for week in range(self.weeks)
+                    if self.max_transfers_per_gw.get(self.currentWeek + week + 1) != 0
+                    or self.planned_chips.get(self.currentWeek + week + 1)
+                    in ("wildcard", "freehit")
+                ),
+                None,
+            )
+            if first_allowed_week is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Nie można dodać zawodników must-have: transfery są zablokowane w całym horyzoncie planu.",
+                )
         model=pulp.LpProblem("FPL", pulp.LpMaximize)
         cum_obj=0
         (free_in_all, paid_in_all, transfer_out_all,
@@ -283,7 +308,10 @@ class Solver:
             squad_all.append(squad)
             team=squad-subs
             team_all.append(team)
-            self.add_custom_constrains(model,squad,must_have,cant_have)
+            required = current_must_have + (
+                new_must_have if week >= first_allowed_week else []
+            )
+            self.add_custom_constrains(model,squad,required,cant_have)
             new_budget=self.add_transfer_constrains(model,free_in,transfer_out,transfer_in,budget,week)
             expected_points = self.extract_expected_points(week+self.currentWeek)
             self.add_positions_and_pl_teams_constrains(model,squad,subs,team,captain,week)

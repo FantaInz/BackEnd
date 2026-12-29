@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.models.user import User
 from sqlalchemy import select
 import requests
+import pulp
 from app.models.squad import Squad,Player
 from fastapi import HTTPException
 from app.services.algorithm.utils import encode_squad,create_players_dataframe,decode_decision_array
@@ -40,6 +41,11 @@ from app.services.xminsOverrideService import (
     apply_xmins_overrides as apply_xmins_override_predictions,
 )
 
+OPTIMIZATION_FAILED_DETAIL = (
+    "Nie można znaleźć rozwiązania spełniającego wszystkie ograniczenia "
+    "(sprawdź must-have, budżet, limity transferów i maks. 3 graczy z jednego klubu)."
+)
+
 def get_dream_team(db:Session,week):
     result = db.execute(select(Player).order_by(Player.id))
     players = result.scalars().all()
@@ -50,8 +56,8 @@ def get_dream_team(db:Session,week):
         status,squad,team,captain,subs=solver.get_best_squad(week)
     except IndexError:
         raise HTTPException(status_code=400,detail="data for this week is not available")
-    if status!=1:
-        raise HTTPException(status_code=500,detail="Optimization failed")
+    if status != pulp.LpStatusOptimal:
+        raise HTTPException(status_code=400, detail=OPTIMIZATION_FAILED_DETAIL)
     return decode_future_squad(db,team,captain,subs,playersNum,-1,week)
 
 def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
@@ -349,8 +355,8 @@ def _solve_prepared(
     status, transfer_in, transfer_out, captain, subs, team, squad, free = (
         solver.solve(constrains.must_have,constrains.cant_have)
     )
-    if status!=1:
-        raise HTTPException(status_code=500,detail="Optimization failed, probably due to unfeasible constraints")
+    if status != pulp.LpStatusOptimal:
+        raise HTTPException(status_code=400, detail=OPTIMIZATION_FAILED_DETAIL)
     plan = None
     if build_plan:
         plan = get_planSchema(
