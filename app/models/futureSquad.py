@@ -28,3 +28,5 @@ class FutureSquad(Base):
     subs: Mapped[list["Player"]] = relationship(secondary=futureSquad_subs_association, lazy="selectin")
     captain_id:Mapped[int]=mapped_column(ForeignKey('players.id'))
     captain:Mapped["Player"]=relationship(lazy="selectin",foreign_keys=[captain_id])
+    vice_captain_id: Mapped[int | None] = mapped_column(ForeignKey('players.id'), nullable=True)
+    vice_captain: Mapped["Player | None"] = relationship(lazy="selectin", foreign_keys=[vice_captain_id])

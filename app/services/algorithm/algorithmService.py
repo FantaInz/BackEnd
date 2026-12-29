@@ -8,7 +8,9 @@ import requests
 import pulp
 from app.models.squad import Squad,Player
 from fastapi import HTTPException
-from app.services.algorithm.utils import encode_squad,create_players_dataframe,decode_decision_array
+from app.services.algorithm.utils import (
+    encode_squad, create_players_dataframe, decode_decision_array, select_vice_captain,
+)
 from app.services.algorithm.solver import Solver
 from app.views.optimizerConstrains import (
     ChipRecommendation,
@@ -546,6 +548,13 @@ def decode_future_squad(
     expected_points_by_player = expected_points_by_player or {}
     future_squad.captain = _player_schema_with_expected_points(
         f_captain_obj, expected_points_by_player
+    )
+    vice_captain = select_vice_captain(
+        f_player_obj, f_captain_obj, future_squad.gameweek,
+        expected_points_by_player=expected_points_by_player,
+    )
+    future_squad.vice_captain = _player_schema_with_expected_points(
+        vice_captain, expected_points_by_player
     )
     future_squad.estimated_points += sum(
         [

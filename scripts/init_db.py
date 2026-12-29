@@ -105,6 +105,10 @@ def main() -> None:
                 'ALTER TABLE "futureSquads" '
                 "ADD COLUMN IF NOT EXISTS active_chip VARCHAR"
             )
+            connection.exec_driver_sql(
+                'ALTER TABLE "futureSquads" '
+                "ADD COLUMN IF NOT EXISTS vice_captain_id INTEGER REFERENCES players(id)"
+            )
             team_insert = insert(Team).values(teams)
             connection.execute(
                 team_insert.on_conflict_do_update(

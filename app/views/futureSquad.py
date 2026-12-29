@@ -11,6 +11,7 @@ class FutureSquadSchema(BaseModel):
     team: list[PlayerSchema] | None = None
     subs: list[PlayerSchema] | None = None
     captain: PlayerSchema | None = None
+    vice_captain: PlayerSchema | None = None
     @classmethod
     def from_model(cls,model:FutureSquad):
         return cls(
@@ -21,5 +22,9 @@ class FutureSquadSchema(BaseModel):
             active_chip=model.active_chip,
             team=[PlayerSchema.from_model(player) for player in model.team],
             subs=[PlayerSchema.from_model(player) for player in model.subs],
-            captain=PlayerSchema.from_model(model.captain)
+            captain=PlayerSchema.from_model(model.captain),
+            vice_captain=(
+                PlayerSchema.from_model(model.vice_captain)
+                if model.vice_captain is not None else None
+            ),
         )

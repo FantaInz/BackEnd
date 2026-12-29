@@ -64,6 +64,8 @@ def _plan_response_with_xmins(plan_model, db: Session) -> PlanSchema:
         players = [*(future_squad.team or []), *(future_squad.subs or [])]
         if future_squad.captain is not None:
             players.append(future_squad.captain)
+        if future_squad.vice_captain is not None:
+            players.append(future_squad.vice_captain)
         for player in players:
             if player.id in adjusted_players:
                 player.expectedPoints, player.has_xmins_override = adjusted_players[

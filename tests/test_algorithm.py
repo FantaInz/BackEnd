@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from app.models.player import Player
 from app.models.squad import Squad
 from app.models.team import Team
-from app.services.algorithm.utils import create_players_dataframe,encode_squad
+from app.services.algorithm.utils import create_players_dataframe,encode_squad,select_vice_captain
 from app.services.algorithm.solver import Solver
 from app.models.transfer import Transfer
 from app.views.optimizerConstrains import (
@@ -18,6 +18,11 @@ from app.views.optimizerConstrains import (
 )
 from app.services import miniLeagueService
 from app.services.algorithm import algorithmService
+from app.controllers import planController
+from app.repositories import planRepository
+from app.views.futureSquad import FutureSquadSchema
+from app.views.plan import PlanSchema
+from app.views.player import PlayerSchema
 import pytest
 
 
@@ -509,6 +514,135 @@ def _fake_player_db(players):
     return SimpleNamespace(execute=execute)
 
 
+def _vice_player(player_id, team_id, points, availability=100, without_mins=None):
+    return Player(
+        id=player_id, team_id=team_id, availability=availability,
+        expectedPoints=[Decimal(str(points))],
+        expectedPointsWithoutXMins=(
+            [Decimal(str(without_mins))] if without_mins is not None else None
+        ),
+    )
+
+
+def test_vice_captain_excludes_captains_fixture_including_opponent():
+    captain = _vice_player(1, 1, 9)
+    teammate = _vice_player(2, 1, 8.9)
+    opponent = _vice_player(3, 2, 8.8)
+    other = _vice_player(4, 3, 8.7)
+    assert select_vice_captain(
+        [captain, teammate, opponent, other], captain, 1,
+        fixture_map={1: {10}, 2: {10}, 3: {11}},
+    ) is other
+
+
+def test_vice_captain_prefers_reliable_minutes_and_availability():
+    captain = _vice_player(1, 1, 10)
+    doubtful = _vice_player(2, 2, 9, availability=75, without_mins=10)
+    rotation = _vice_player(3, 3, 8, without_mins=12)
+    starter = _vice_player(4, 4, 7, without_mins=8)
+    assert select_vice_captain([captain, doubtful, rotation, starter], captain, 1) is starter
+
+
+def test_vice_captain_relaxes_reliability_before_fixture():
+    captain = _vice_player(1, 1, 10)
+    teammate = _vice_player(2, 1, 9)
+    doubtful = _vice_player(3, 2, 5, availability=25)
+    assert select_vice_captain([captain, teammate, doubtful], captain, 1) is doubtful
+    assert select_vice_captain([captain, teammate], captain, 1) is teammate
+
+
+def test_vice_captain_uses_adjusted_forecasts_for_selected_gameweek():
+    captain = _vice_player(1, 1, 10)
+    first = _vice_player(2, 2, 7, without_mins=8)
+    second = _vice_player(3, 3, 6, without_mins=8)
+    assert select_vice_captain(
+        [captain, first, second], captain, 1,
+        expected_points_by_player={2: [2], 3: [8]},
+    ) is second
+
+
+def test_vice_captain_uses_75_percent_availability_when_no_fully_available_starter():
+    captain = _vice_player(1, 1, 10)
+    doubtful = _vice_player(2, 2, 9, availability=50)
+    likely = _vice_player(3, 3, 7, availability=75)
+    assert select_vice_captain([captain, doubtful, likely], captain, 1) is likely
+
+
+def test_optimization_decoding_uses_week_and_adjusted_forecasts_for_vice():
+    players = _dream_team_pool()[:3]
+    for player in players:
+        player.expectedPoints = [Decimal(1), Decimal(8)]
+        player.expectedPointsWithoutXMins = [Decimal(10), Decimal(10)]
+    decisions = lambda *values: [
+        SimpleNamespace(value=lambda value=value: value) for value in values
+    ]
+    squad = algorithmService.decode_future_squad(
+        _fake_player_db(players), decisions(1, 1, 1), decisions(1, 0, 0),
+        decisions(0, 0, 0), 3, 0, 1,
+        expected_points_by_player={2: [1, 6], 3: [1, 9]},
+    )
+    assert squad.gameweek == 2
+    assert squad.vice_captain.id == 3
+    assert squad.vice_captain.expectedPoints[1] == 9
+
+
+@pytest.mark.parametrize("with_vice", [True, False])
+def test_saved_plan_round_trips_optional_vice_captain(with_vice):
+    captain, vice = _dream_team_pool()[:2]
+    squad = FutureSquadSchema(
+        gameweek=1, estimated_points=10,
+        team=[PlayerSchema.from_model(captain), PlayerSchema.from_model(vice)],
+        subs=[], captain=PlayerSchema.from_model(captain),
+        vice_captain=PlayerSchema.from_model(vice) if with_vice else None,
+    )
+    plan = PlanSchema(name="test", start_gameweek=1, end_gameweek=1,
+                      squads=[squad], transfers=[])
+
+    class FakeSession:
+        def execute(self, query):
+            player_id = query.whereclause.right.value
+            player = {captain.id: captain, vice.id: vice}[player_id]
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: player))
+
+        def add(self, model):
+            self.model = model
+
+        def commit(self):
+            pass
+
+        def refresh(self, model):
+            pass
+
+    saved = planRepository.save_plan(
+        FakeSession(), plan, SimpleNamespace(id=1, squad_id=1)
+    )
+    restored = PlanSchema.from_model(saved).squads[0]
+    assert (restored.vice_captain.id if restored.vice_captain else None) == (
+        vice.id if with_vice else None
+    )
+
+
+def test_saved_vice_captain_receives_xmins_overrides(monkeypatch):
+    captain, vice = _dream_team_pool()[:2]
+    vice.expectedPoints = [Decimal("1")]
+    vice.expectedPointsWithoutXMins = [Decimal("8")]
+    squad = SimpleNamespace(
+        id=1, plan_id=1, gameweek=1, estimatedPoints=10, active_chip=None,
+        team=[captain, vice], subs=[], captain=captain, vice_captain=vice,
+    )
+    plan = SimpleNamespace(
+        id=1, user_id=1, squad_id=1, name="test", start_gameweek=1,
+        end_gameweek=1, futureSquads=[squad], futureTransfers=[],
+    )
+    monkeypatch.setattr(
+        planController, "get_overrides_for_gameweek",
+        lambda *_: [SimpleNamespace(player_id=vice.id, override_mins=90, scope="next_gw")],
+    )
+    result = planController._plan_response_with_xmins(plan, None).squads[0]
+    assert result.vice_captain.expectedPoints[0] == 8
+    assert result.vice_captain.has_xmins_override is True
+
+
 @pytest.mark.parametrize("has_predictions", [True, False])
 def test_dream_team_bench_has_playing_outfield_players(has_predictions):
     players = _dream_team_pool()
@@ -518,6 +652,8 @@ def test_dream_team_bench_has_playing_outfield_players(has_predictions):
 
     squad = algorithmService.get_dream_team(_fake_player_db(players), 1)
 
+    assert squad.vice_captain.id in {player.id for player in squad.team}
+    assert squad.vice_captain.id != squad.captain.id
     assert sum(player.price for player in squad.team + squad.subs) <= 1000
     assert squad.subs[0].position == "Goalkeeper"
     bench_points = [player.expectedPoints[0] for player in squad.subs[1:]]

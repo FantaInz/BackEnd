@@ -360,6 +360,7 @@ def test_plan_details_return_xmins_adjusted_padded_forecasts(db_session, monkeyp
                 team=[player],
                 subs=[],
                 captain=player,
+                vice_captain=None,
             )
         ],
         futureTransfers=[],
@@ -410,12 +411,17 @@ def test_squad_optimize_uses_previous_all_gameweeks_override_when_omitted(
         availability=0,
         team=Team(id=3, name="Team 3"),
     )
+    peer = Player(
+        id=166, name="Peer", team_id=4, position=3, price=50,
+        expectedPoints=[1.0] * 22, points=[], availability=100,
+        team=Team(id=4, name="Team 4"),
+    )
     squad = SimpleNamespace(
         id=1,
         lastUpdate=17,
         transferBudget=100,
         freeTransfers=1,
-        players=[player],
+        players=[player, peer],
         transfers=[],
     )
     xminsOverrideRepository.upsert_override(
@@ -442,10 +448,11 @@ def test_squad_optimize_uses_previous_all_gameweeks_override_when_omitted(
             if model is Squad:
                 return FakeResult([squad])
             if model is Player:
-                values = statement.compile().params.values()
-                if any(value == [] for value in values):
-                    return FakeResult([])
-                return FakeResult([player])
+                ids = next(iter(statement.compile().params.values()), None)
+                return FakeResult([
+                    item for item in (player, peer)
+                    if ids is None or item.id in ids
+                ])
             raise AssertionError(f"Unexpected query for {model}")
 
     fake_db = FakeOptimizationDb()
@@ -459,7 +466,7 @@ def test_squad_optimize_uses_previous_all_gameweeks_override_when_omitted(
         "get_wildcard_purchase_prices",
         lambda *_args: {},
     )
-    monkeypatch.setattr(algorithmService, "encode_squad", lambda *_args: [1])
+    monkeypatch.setattr(algorithmService, "encode_squad", lambda *_args: [1, 1])
 
     def get_active_overrides(_db, gameweek):
         requested_gameweeks.append(gameweek)
@@ -481,24 +488,24 @@ def test_squad_optimize_uses_previous_all_gameweeks_override_when_omitted(
         db,
         **_kwargs,
     ):
-        def decisions(value):
+        def decisions(*values):
             return [
-                [SimpleNamespace(value=lambda value=value: value)]
+                [SimpleNamespace(value=lambda value=value: value) for value in values]
                 for _ in range(constrains.weeks)
             ]
 
         plan = algorithmService.get_planSchema(
             db,
             squad_obj,
-            decisions(1),
-            decisions(0),
-            decisions(0),
-            decisions(1),
-            decisions(0),
+            decisions(1, 1),
+            decisions(0, 0),
+            decisions(0, 0),
+            decisions(1, 0),
+            decisions(0, 0),
             constrains.weeks,
             players_num,
             squad_obj.lastUpdate,
-            [player.id],
+            [player.id, peer.id],
             expected_points_by_player=dict(zip(df.id, df.expectedPoints)),
         )
         return SimpleNamespace(expected_points=0), plan

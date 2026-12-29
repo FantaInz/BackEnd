@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pulp
 import logging
+from decimal import Decimal
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -10,6 +11,51 @@ def calculate_selling_price(now_cost, purchase_price):
     if now_cost > purchase_price:
         return purchase_price + (now_cost - purchase_price) // 2
     return now_cost
+
+
+def select_vice_captain(
+    xi_players, captain, week, fixture_map=None, expected_points_by_player=None
+):
+    """Choose from the XI, relaxing playing confidence before fixture separation.
+
+    fixture_map maps team IDs to their fixture IDs for this gameweek.
+    """
+    candidates = [player for player in xi_players if player.id != captain.id]
+    if week < 1 or not candidates or not any(
+        player.id == captain.id for player in xi_players
+    ):
+        raise ValueError("A valid gameweek and an XI containing captain and vice are required")
+
+    forecasts = expected_points_by_player or {}
+
+    def points(player):
+        return Decimal(str(forecasts.get(player.id, player.expectedPoints)[week - 1]))
+
+    def reliable(player, minimum_availability):
+        if player.availability is None or player.availability < minimum_availability:
+            return False
+        baseline = player.expectedPointsWithoutXMins
+        if baseline is not None and len(baseline) >= week:
+            value = baseline[week - 1]
+            if value is not None and value > 0:
+                return points(player) / Decimal(str(value)) >= Decimal("0.75")
+        return True
+
+    def different_fixture(player):
+        if player.team_id == captain.team_id:
+            return False
+        if fixture_map:
+            captain_fixtures = fixture_map.get(captain.team_id, set())
+            player_fixtures = fixture_map.get(player.team_id, set())
+            return not (captain_fixtures & player_fixtures)
+        return True
+
+    different = [player for player in candidates if different_fixture(player)]
+    for availability in (100, 75):
+        eligible = [player for player in different if reliable(player, availability)]
+        if eligible:
+            return max(eligible, key=points)
+    return max(different or candidates, key=points)
 
 
 def encode_squad(playersNum,squad):

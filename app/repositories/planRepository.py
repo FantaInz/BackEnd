@@ -45,6 +45,16 @@ def save_plan(db: Session, plan: PlanSchema,user:User):
             player_model=db.execute(select(Player).filter(Player.id==player.id)).scalars().first()
             future_squad_model.subs.append(player_model)
         future_squad_model.captain=db.execute(select(Player).filter(Player.id==future_squad.captain.id)).scalars().first()
+        if future_squad.vice_captain is not None:
+            vice_id = future_squad.vice_captain.id
+            if vice_id == future_squad.captain.id or vice_id not in {
+                player.id for player in future_squad.team
+            }:
+                raise HTTPException(status_code=422, detail="Vice-captain must be in the starting XI and differ from the captain")
+            vice = db.execute(select(Player).filter(Player.id == vice_id)).scalars().first()
+            if vice is None:
+                raise HTTPException(status_code=422, detail="Vice-captain not found")
+            future_squad_model.vice_captain = vice
         plan_model.futureSquads.append(future_squad_model)
 
     db.add(plan_model)
