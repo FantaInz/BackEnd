@@ -63,7 +63,15 @@ def get_dream_team(db:Session,week):
         raise HTTPException(status_code=400,detail="data for this week is not available")
     if status != pulp.LpStatusOptimal:
         raise HTTPException(status_code=400, detail=OPTIMIZATION_FAILED_DETAIL)
-    return decode_future_squad(db,team,captain,subs,playersNum,-1,week)
+    future_squad = decode_future_squad(db,team,captain,subs,playersNum,-1,week)
+    # FPL bench order: goalkeeper, then outfield players from strongest.
+    future_squad.subs.sort(
+        key=lambda player: (
+            player.position != "Goalkeeper",
+            -player.expectedPoints[week - 1],
+        )
+    )
+    return future_squad
 
 def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
     squad_obj, _, players_num, df, current_squad = _prepare_optimization(

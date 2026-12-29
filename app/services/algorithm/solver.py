@@ -9,6 +9,12 @@ from app.services.algorithm.utils import get_decision_array
 
 class Solver:
     PLAYER_LIMITS = {1: 12, 2: 30, 3: 40, 4: 25}
+    MIN_PLAYING_BENCH = 2
+    PLAYING_MIN_AVAILABILITY = 75
+    # A full appearance alone is worth 2 points in FPL.
+    PLAYING_MIN_EXPECTED_POINTS = 2.0
+    BENCH_WEIGHT = 0.05
+    BENCH_SHORTFALL_PENALTY = 1000
 
     def __init__(
         self,
@@ -440,11 +446,32 @@ class Solver:
         self.add_team_cost_constrain(model,squad,subs)
         expected_points = self.extract_expected_points(week-1)
         obj=self.add_objective(captain, team, [],subs,expected_points)
-        model+=obj,"Objective"
-        status = model.solve(
-            pulp.PULP_CBC_CMD(
-                msg=False, timeLimit=self.time_limit, gapRel=self.gap_rel
+
+        outfield_bench = [i for i in range(self.playerNum) if self.positions[i] != 1]
+        availability = self.df.availability.tolist()
+        # Soft constraint: stays feasible if too few playing players exist or fit.
+        shortfall = pulp.LpVariable(
+            "bench_shortfall", lowBound=0, upBound=self.MIN_PLAYING_BENCH
+        )
+        model += (
+            pulp.lpSum(
+                subs[i]
+                for i in outfield_bench
+                if availability[i] >= self.PLAYING_MIN_AVAILABILITY
+                and expected_points[i] >= self.PLAYING_MIN_EXPECTED_POINTS
             )
+            + shortfall
+            >= self.MIN_PLAYING_BENCH
+        )
+        bench_obj = pulp.lpSum(
+            self.BENCH_WEIGHT * float(expected_points[i]) * subs[i]
+            for i in outfield_bench
+        )
+
+        model+=obj + bench_obj - self.BENCH_SHORTFALL_PENALTY * shortfall,"Objective"
+        # No relative gap: it would exceed the small bench weight.
+        status = model.solve(
+            pulp.PULP_CBC_CMD(msg=False, timeLimit=self.time_limit, gapRel=0)
         )
         return status,squad,team,captain,subs
 

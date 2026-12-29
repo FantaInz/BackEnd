@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.models.player import Player
 from app.models.squad import Squad
+from app.models.team import Team
 from app.services.algorithm.utils import create_players_dataframe,encode_squad
 from app.services.algorithm.solver import Solver
 from app.models.transfer import Transfer
@@ -477,6 +478,53 @@ def test_dream_team_nonoptimal_status_returns_http_400(monkeypatch, status):
 
     assert error.value.status_code == 400
     assert error.value.detail == algorithmService.OPTIMIZATION_FAILED_DETAIL
+
+
+def _dream_team_pool():
+    specs = [(1, 45, 4)] * 2 + [(1, 39, 0)] * 2
+    for position in (2, 3, 4):
+        specs += [(position, 80, 6)] * 5 + [(position, 65, 4)] * 5
+        specs += [(position, 39, 0)] * 3
+        specs += [(position, 55, 2.5), (position, 55, 3)]
+    return [
+        Player(
+            id=player_id, name=f"p{player_id}", position=position, price=price,
+            points=[0], expectedPoints=[Decimal(str(points))], availability=100,
+            team_id=player_id, team=Team(id=player_id, name="team"),
+        )
+        for player_id, (position, price, points) in enumerate(specs, start=1)
+    ]
+
+
+def _fake_player_db(players):
+    def execute(query):
+        clause = query.whereclause
+        selected = players if clause is None else [
+            player for player in players if player.id in clause.right.value
+        ]
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(
+            all=lambda: selected, first=lambda: selected[0]
+        ))
+
+    return SimpleNamespace(execute=execute)
+
+
+@pytest.mark.parametrize("has_predictions", [True, False])
+def test_dream_team_bench_has_playing_outfield_players(has_predictions):
+    players = _dream_team_pool()
+    if not has_predictions:
+        for player in players:
+            player.expectedPoints = [Decimal(0)]
+
+    squad = algorithmService.get_dream_team(_fake_player_db(players), 1)
+
+    assert sum(player.price for player in squad.team + squad.subs) <= 1000
+    assert squad.subs[0].position == "Goalkeeper"
+    bench_points = [player.expectedPoints[0] for player in squad.subs[1:]]
+    assert bench_points == sorted(bench_points, reverse=True)
+    # Without eligible players the constraint is relaxed instead of failing.
+    playing = sum(points >= 2 for points in bench_points)
+    assert playing >= 2 if has_predictions else playing == 0
 
 
 def test_alg_cat_have_wont_join():
