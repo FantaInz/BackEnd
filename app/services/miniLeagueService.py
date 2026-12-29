@@ -4,10 +4,12 @@ import time
 from dataclasses import dataclass, field
 
 import requests
+from fastapi import HTTPException
 
 
 FPL_API_URL = "https://fantasy.premierleague.com/api/"
 CACHE_TTL_SECONDS = 600
+EO_CACHE_TTL_SECONDS = 900
 MAX_RIVALS_LIMIT = 20
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,7 @@ class _LeagueCache:
 _CACHE: dict[tuple[int, int], _LeagueCache] = {}
 _LATEST_GW_CACHE: dict[int, tuple[float, int]] = {}
 _USER_LEAGUES_CACHE: dict[int, tuple[float, list[dict]]] = {}
+_EO_CACHE: dict[tuple[int, int, int | None], tuple[float, dict[int, float]]] = {}
 _CACHE_LOCK = threading.RLock()
 
 
@@ -120,6 +123,57 @@ def _load_manager_data(entry_id: int, latest_gw: int) -> _ManagerData:
         last_captain=last_captain,
         picks=picks,
     )
+
+
+def get_mini_league_eo(
+    league_id: int,
+    top_n: int = 5,
+    exclude_entry_id: int | None = None,
+) -> dict[int, float]:
+    cache_key = (league_id, top_n, exclude_entry_id)
+    with _CACHE_LOCK:
+        cached = _EO_CACHE.get(cache_key)
+        if cached is not None and cached[0] > time.monotonic():
+            return cached[1]
+
+        try:
+            latest_gw = _get_latest_gameweek(league_id)
+            standings = _get_json(
+                f"{FPL_API_URL}leagues-classic/{league_id}/standings/"
+            )["standings"]["results"]
+            rival_ids = [
+                int(row["entry"])
+                for row in standings
+                if int(row["entry"]) != exclude_entry_id
+            ][:top_n]
+            totals: dict[int, int] = {}
+            for entry_id in rival_ids:
+                picks = _get_json(
+                    f"{FPL_API_URL}entry/{entry_id}/event/{latest_gw}/picks/"
+                )["picks"]
+                for pick in picks:
+                    player_id = int(pick["element"])
+                    totals[player_id] = (
+                        totals.get(player_id, 0) + int(pick["multiplier"])
+                    )
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            raise HTTPException(
+                status_code=502,
+                detail="Nie udało się pobrać danych mini-ligi z FPL API.",
+            ) from error
+
+        # Without rivals every player would get the same boost.
+        if not rival_ids:
+            raise HTTPException(
+                status_code=400, detail="Brak rywali w wybranej mini-lidze."
+            )
+
+        ml_eo = {
+            player_id: total / len(rival_ids)
+            for player_id, total in totals.items()
+        }
+        _EO_CACHE[cache_key] = (time.monotonic() + EO_CACHE_TTL_SECONDS, ml_eo)
+        return ml_eo
 
 
 def get_mini_league_summary(

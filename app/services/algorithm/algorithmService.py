@@ -36,7 +36,10 @@ from app.repositories.playerRepository import (
     sync_player_prices,
 )
 from app.repositories.xminsOverrideRepository import get_overrides_for_gameweek
-from app.services.miniLeagueService import get_mini_league_summary
+from app.services.miniLeagueService import (
+    get_mini_league_eo,
+    get_mini_league_summary,
+)
 from app.services.xminsOverrideService import (
     apply_xmins_overrides as apply_xmins_override_predictions,
 )
@@ -66,6 +69,7 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
     )
     _validate_planned_chips(constrains, squad_obj)
     rival_eo = _get_rival_eo(constrains, squad_obj)
+    ml_eo = _get_ml_eo(constrains, squad_obj)
 
     _, plan = _solve_prepared(
         constrains,
@@ -76,6 +80,7 @@ def optimize_squad(constrains:OptimizerConstrains,db:Session,user:User):
         constrains.planned_chips,
         db,
         rival_eo=rival_eo,
+        ml_eo=ml_eo,
     )
     for future_squad in plan.squads:
         future_squad.active_chip = constrains.planned_chips.get(
@@ -126,6 +131,21 @@ def _get_rival_eo(constrains, squad_obj):
     return rival_eo
 
 
+def _get_ml_eo(constrains, squad_obj):
+    if constrains.differential_weight <= 0:
+        return None
+    if constrains.mini_league_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Podaj mini_league_id, aby użyć trybu Differential.",
+        )
+    return get_mini_league_eo(
+        constrains.mini_league_id,
+        top_n=constrains.mini_league_top_n,
+        exclude_entry_id=squad_obj.id,
+    )
+
+
 def run_sensitivity_analysis(
     constrains: SensitivityAnalysisRequest,
     db: Session,
@@ -136,6 +156,7 @@ def run_sensitivity_analysis(
     )
     _validate_planned_chips(constrains, squad_obj)
     rival_eo = _get_rival_eo(constrains, squad_obj)
+    ml_eo = _get_ml_eo(constrains, squad_obj)
     start_gw = squad_obj.lastUpdate + 1
 
     baseline_solver, _ = _solve_prepared(
@@ -150,6 +171,7 @@ def run_sensitivity_analysis(
         time_limit=2,
         gap_rel=0.02,
         rival_eo=rival_eo,
+        ml_eo=ml_eo,
     )
     if baseline_solver.expected_points is None:
         raise HTTPException(status_code=500, detail="Optimization did not return a score")
@@ -187,6 +209,7 @@ def run_sensitivity_analysis(
             time_limit=2,
             gap_rel=0.02,
             rival_eo=rival_eo,
+            ml_eo=ml_eo,
             return_decisions=True,
         )
         if solver.expected_points is None:
@@ -331,6 +354,7 @@ def _solve_prepared(
     gap_rel=0.01,
     rival_eo=None,
     return_decisions=False,
+    ml_eo=None,
 ):
     solver=Solver(
         df,
@@ -352,6 +376,8 @@ def _solve_prepared(
             constrains, "rival_eo", None
         ),
         excluded_teams=getattr(constrains, "excluded_teams", None),
+        differential_weight=getattr(constrains, "differential_weight", 0.0),
+        ml_eo=ml_eo,
     )
     status, transfer_in, transfer_out, captain, subs, team, squad, free = (
         solver.solve(constrains.must_have,constrains.cant_have)

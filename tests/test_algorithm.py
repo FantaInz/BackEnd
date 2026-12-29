@@ -14,6 +14,7 @@ from app.views.optimizerConstrains import (
     OptimizerConstrains,
     SensitivityAnalysisRequest,
 )
+from app.services import miniLeagueService
 from app.services.algorithm import algorithmService
 import pytest
 
@@ -1119,5 +1120,149 @@ def test_must_have_from_excluded_team_returns_http_400(
 
     assert error.value.status_code == 400
     assert "required" in error.value.detail
+
+
+def prepare_differential_choice(monkeypatch):
+    """Player A (id 16, 5.0 xPts) and B (id 17, 4.7 xPts) compete for one transfer."""
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    for player_id, points, team_id in ((16, "5.0", 6), (17, "4.7", 7)):
+        players.append(
+            Player(
+                id=player_id, name=f"player-{player_id}", position=1, price=5,
+                points=[0], expectedPoints=[Decimal(points)],
+                team_id=team_id, availability=1,
+            )
+        )
+    monkeypatch.setattr(
+        algorithmService,
+        "_prepare_optimization",
+        lambda *_args: (
+            SimpleNamespace(
+                id=99, lastUpdate=0, transferBudget=100, freeTransfers=1
+            ),
+            players,
+            len(players),
+            create_players_dataframe(players, squad),
+            encode_squad(len(players), squad),
+        ),
+    )
+    eo_calls = []
+
+    def fake_get_mini_league_eo(league_id, top_n=5, exclude_entry_id=None):
+        eo_calls.append((league_id, top_n, exclude_entry_id))
+        return {16: 1.0, 17: 0.0}
+
+    monkeypatch.setattr(
+        algorithmService, "get_mini_league_eo", fake_get_mini_league_eo
+    )
+    return eo_calls
+
+
+@pytest.mark.parametrize(("weight", "chosen_id"), [(0.0, 16), (0.2, 17)])
+def test_differential_weight_changes_optimized_transfer(
+    monkeypatch, weight, chosen_id
+):
+    eo_calls = prepare_differential_choice(monkeypatch)
+    captured = {}
+
+    def fake_get_plan_schema(
+        _db, _squad, _team, transfer_in, _out, _captain, _subs, _weeks,
+        player_num, _current_week, player_ids, expected_points_by_player,
+    ):
+        captured["transfer_in"] = algorithmService.decode_decision_array(
+            transfer_in[0], player_num, player_ids
+        )
+        captured["expected_points"] = expected_points_by_player
+        return SimpleNamespace(squads=[])
+
+    monkeypatch.setattr(algorithmService, "get_planSchema", fake_get_plan_schema)
+    constrains = OptimizerConstrains(
+        weeks=1, must_have=[], cant_have=[],
+        differential_weight=weight, mini_league_id=123,
+    )
+
+    algorithmService.optimize_squad(constrains, None, None)
+
+    assert captured["transfer_in"] == [chosen_id]
+    assert captured["expected_points"][17] == [Decimal("4.7")]
+    assert eo_calls == ([(123, 5, 99)] if weight else [])
+
+
+def test_differential_sensitivity_keeps_reported_points_raw(monkeypatch):
+    prepare_differential_choice(monkeypatch)
+    constrains = SensitivityAnalysisRequest(
+        weeks=1, must_have=[], cant_have=[], n_runs=3, noise_pct=0.01,
+        differential_weight=0.2, mini_league_id=123,
+    )
+
+    result = algorithmService.run_sensitivity_analysis(constrains, None, None)
+
+    assert [
+        (entry.player_id, entry.frequency)
+        for entry in result.transfers_in_stability
+    ] == [(17, 1.0)]
+    # 10 outfield players at 1.0, plus B and his captaincy at 4.7 each.
+    assert result.objective_summary.baseline_points == pytest.approx(19.4)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "request_model"),
+    [
+        (algorithmService.optimize_squad, OptimizerConstrains),
+        (algorithmService.run_sensitivity_analysis, SensitivityAnalysisRequest),
+    ],
+)
+def test_differential_without_mini_league_id_returns_http_400(
+    monkeypatch, endpoint, request_model
+):
+    prepare_differential_choice(monkeypatch)
+    constrains = request_model(
+        weeks=1, must_have=[], cant_have=[], differential_weight=0.2
+    )
+
+    with pytest.raises(HTTPException) as error:
+        endpoint(constrains, None, None)
+
+    assert error.value.status_code == 400
+    assert error.value.detail == (
+        "Podaj mini_league_id, aby użyć trybu Differential."
+    )
+
+
+def test_mini_league_eo_sums_rival_multipliers(monkeypatch):
+    miniLeagueService._EO_CACHE.clear()
+    requested = []
+    picks = {
+        2: [{"element": 7, "multiplier": 3}, {"element": 8, "multiplier": 0}],
+        3: [{"element": 7, "multiplier": 1}, {"element": 8, "multiplier": 1}],
+    }
+
+    def fake_get_json(url):
+        requested.append(url)
+        if url.endswith("standings/"):
+            return {
+                "standings": {"results": [{"entry": i} for i in (1, 2, 3, 4)]}
+            }
+        return {"picks": picks[int(url.split("/entry/")[1].split("/")[0])]}
+
+    monkeypatch.setattr(miniLeagueService, "_get_latest_gameweek", lambda _id: 18)
+    monkeypatch.setattr(miniLeagueService, "_get_json", fake_get_json)
+
+    first = miniLeagueService.get_mini_league_eo(55, top_n=2, exclude_entry_id=1)
+    second = miniLeagueService.get_mini_league_eo(55, top_n=2, exclude_entry_id=1)
+
+    assert first == second == {7: 2.0, 8: 0.5}
+    assert len(requested) == 3
+
+    def unavailable(_url):
+        raise miniLeagueService.requests.ConnectionError("offline")
+
+    monkeypatch.setattr(miniLeagueService, "_get_json", unavailable)
+    with pytest.raises(HTTPException) as error:
+        miniLeagueService.get_mini_league_eo(56)
+
+    assert error.value.status_code == 502
 
 

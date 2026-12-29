@@ -29,6 +29,8 @@ class Solver:
         strategy_weight=0.3,
         rival_eo=None,
         excluded_teams=None,
+        differential_weight=0.0,
+        ml_eo=None,
     ):
         self.df=df
         self.current_squad=current_squad
@@ -50,12 +52,18 @@ class Solver:
         self.strategy_weight = strategy_weight
         self.rival_eo = rival_eo or {}
         self.excluded_teams = set(excluded_teams or [])
+        self.differential_weight = differential_weight
+        self.ml_eo = ml_eo or {}
         self.expected_points = None
         self.objective_value = None
         self._expected_points_matrix = None
         self.player_ids = df.id.tolist()
         self._original_df = df.reset_index(drop=True).copy()
         self._original_current_squad = np.asarray(current_squad).copy()
+
+    def _differential_bonus(self, player_id):
+        ownership = min(self.ml_eo.get(int(player_id), 0.0), 1.0)
+        return self.differential_weight * (1.0 - ownership)
 
     def _filter_player_pool(self, must_have, cant_have):
         original_df = self._original_df
@@ -89,6 +97,7 @@ class Solver:
                 continue
             expected_points = player.expectedPoints
             score = sum(float(expected_points[week]) for week in horizon)
+            score *= 1.0 + self._differential_bonus(player.id)
             candidates[player.position].append((score, int(player.id), index))
 
         selected_indices = set(protected_indices)
@@ -314,6 +323,10 @@ class Solver:
         squad_all=[]
         free_transfers = self.freeTransfers
         strategy_obj = 0
+        differential_obj = 0
+        differential_bonus = np.asarray(
+            [self._differential_bonus(player_id) for player_id in self.player_ids]
+        )
         for week in range(self.weeks):
             gameweek = self.currentWeek + week + 1
             chip = self.planned_chips.get(gameweek)
@@ -361,6 +374,17 @@ class Solver:
                 triple_captain=chip == "3xc",
                 hit_penalty=0 if chip in ("wildcard", "freehit") else 4,
             )
+            if self.differential_weight > 0:
+                # Kept out of cum_obj so reported points stay unweighted.
+                differential_obj += self.add_objective(
+                    captain,
+                    team,
+                    [],
+                    subs,
+                    expected_points * differential_bonus,
+                    bench_boost=chip == "bboost",
+                    triple_captain=chip == "3xc",
+                )
             if self.strategy_mode != "balanced" and self.rival_eo:
                 strategy_coefficients = []
                 for player_index, player_id in enumerate(self.player_ids):
@@ -386,6 +410,7 @@ class Solver:
         objective = (
             cum_obj
             + strategy_obj
+            + differential_obj
             + self.ft_value * free_transfers
             + (self.bank_value / 10.0) * budget
         )

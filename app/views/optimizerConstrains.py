@@ -29,6 +29,17 @@ class OptimizerConstrains(BaseModel):
     strategy_weight: float = Field(default=0.3, ge=0)
     league_id: int | None = None
     rival_eo: dict[int, float] | None = None
+    differential_weight: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=0.5,
+        description=(
+            "Boosts players with low mini-league effective ownership in the "
+            "solver objective. Reported expected points are not changed."
+        ),
+    )
+    mini_league_id: int | None = None
+    mini_league_top_n: int = Field(default=5, ge=1, le=20)
     ft_value: float = Field(
         default=1.5,
         ge=0,
