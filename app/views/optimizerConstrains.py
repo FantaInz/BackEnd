@@ -10,6 +10,13 @@ class OptimizerConstrains(BaseModel):
     weeks: int
     must_have: list[int]
     cant_have: list[int]
+    excluded_teams: list[int] = Field(
+        default_factory=list,
+        description=(
+            "IDs of teams whose players must not be bought. Players already in "
+            "the squad may be kept, but not bought back once sold."
+        ),
+    )
     max_transfers_per_gw: dict[
         Annotated[int, Field(ge=1, le=38)], Annotated[int, Field(ge=0)]
     ] = Field(default_factory=dict)

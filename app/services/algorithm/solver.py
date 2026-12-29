@@ -28,6 +28,7 @@ class Solver:
         strategy_mode="balanced",
         strategy_weight=0.3,
         rival_eo=None,
+        excluded_teams=None,
     ):
         self.df=df
         self.current_squad=current_squad
@@ -48,6 +49,7 @@ class Solver:
         self.strategy_mode = strategy_mode
         self.strategy_weight = strategy_weight
         self.rival_eo = rival_eo or {}
+        self.excluded_teams = set(excluded_teams or [])
         self.expected_points = None
         self.objective_value = None
         self._expected_points_matrix = None
@@ -81,6 +83,7 @@ class Solver:
             if (
                 index in protected_indices
                 or index in excluded_indices
+                or player.team_id in self.excluded_teams
                 or player.position not in candidates
             ):
                 continue
@@ -229,6 +232,16 @@ class Solver:
             if pool_index is not None:
                 model += squad[pool_index] == 0
 
+    def add_excluded_teams_constrains(self, model, squad, transfer_in):
+        for index, team_id in enumerate(self.teams_ids):
+            if team_id not in self.excluded_teams:
+                continue
+            if self.current_squad[index]:
+                # Owned players may stay, but cannot return once sold.
+                model += transfer_in[index] == 0
+            else:
+                model += squad[index] == 0
+
     def add_free_transfer_constrains(
         self, model, free, available_free_transfers, week,
         preserve_free_transfers=False
@@ -259,6 +272,21 @@ class Solver:
             index for index in must_have
             if not self.current_squad[self._original_to_pool_index[index]]
         ]
+        conflicting = [
+            str(self.df.name.iloc[self._original_to_pool_index[index]])
+            for index in new_must_have
+            if self.teams_ids[self._original_to_pool_index[index]]
+            in self.excluded_teams
+        ]
+        if conflicting:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Zawodnicy must-have należą do wykluczonych drużyn: "
+                    f"{', '.join(conflicting)}. Usuń ich z must-have "
+                    "lub usuń ich drużynę z wykluczonych."
+                ),
+            )
         first_allowed_week = 0
         if new_must_have:
             first_allowed_week = next(
@@ -312,6 +340,7 @@ class Solver:
                 new_must_have if week >= first_allowed_week else []
             )
             self.add_custom_constrains(model,squad,required,cant_have)
+            self.add_excluded_teams_constrains(model,squad,transfer_in)
             new_budget=self.add_transfer_constrains(model,free_in,transfer_out,transfer_in,budget,week)
             expected_points = self.extract_expected_points(week+self.currentWeek)
             self.add_positions_and_pl_teams_constrains(model,squad,subs,team,captain,week)

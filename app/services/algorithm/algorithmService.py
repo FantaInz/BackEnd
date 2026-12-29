@@ -351,6 +351,7 @@ def _solve_prepared(
         rival_eo=rival_eo if rival_eo is not None else getattr(
             constrains, "rival_eo", None
         ),
+        excluded_teams=getattr(constrains, "excluded_teams", None),
     )
     status, transfer_in, transfer_out, captain, subs, team, squad, free = (
         solver.solve(constrains.must_have,constrains.cant_have)

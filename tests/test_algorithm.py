@@ -9,7 +9,11 @@ from app.models.squad import Squad
 from app.services.algorithm.utils import create_players_dataframe,encode_squad
 from app.services.algorithm.solver import Solver
 from app.models.transfer import Transfer
-from app.views.optimizerConstrains import ChipRecommendationRequest
+from app.views.optimizerConstrains import (
+    ChipRecommendationRequest,
+    OptimizerConstrains,
+    SensitivityAnalysisRequest,
+)
 from app.services.algorithm import algorithmService
 import pytest
 
@@ -1010,5 +1014,110 @@ def test_previous_gameweek_xmins_override_is_not_loaded(monkeypatch):
 
     assert requested_gameweeks == [2]
     assert adjusted.iloc[0]["expectedPoints"] == [8.0, 6.0]
+
+
+def excluded_teams_solver(extra_players, base_points=None, **solver_options):
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    for index, points in (base_points or {}).items():
+        players[index].expectedPoints = [Decimal(value) for value in points]
+    for player_id, points in enumerate(extra_players, start=16):
+        players.append(
+            Player(
+                id=player_id, name=f"extra-{player_id}", position=1, price=5,
+                points=[0], expectedPoints=[Decimal(value) for value in points],
+                team_id=6, availability=1,
+            )
+        )
+    return Solver(
+        create_players_dataframe(players, squad),
+        encode_squad(len(players), squad),
+        len(players), 100, solver_options.pop("free_transfers", 1), 2, 0,
+        excluded_teams=[solver_options.pop("excluded_team", 6)],
+        **solver_options,
+    )
+
+
+@pytest.mark.parametrize("chips", [{}, {1: "wildcard"}, {1: "freehit"}])
+def test_excluded_team_player_outside_squad_is_never_bought(chips):
+    solver = excluded_teams_solver([[100, 100]], planned_chips=chips)
+
+    status, transfers, _, _, _, _, squads, _ = solver.solve()
+
+    assert status == 1
+    assert all(week[15].value() == 0 for week in transfers)
+    assert all(week[15].value() == 0 for week in squads)
+
+
+def test_owned_excluded_team_players_can_be_kept_with_zero_transfers():
+    solver = excluded_teams_solver(
+        [], excluded_team=1, max_transfers_per_gw={1: 0, 2: 0}
+    )
+
+    status, _, _, _, _, _, squads, _ = solver.solve()
+
+    assert status == 1
+    assert all(week[index].value() == 1 for week in squads for index in range(3))
+
+
+def test_sold_excluded_team_player_is_not_bought_back():
+    # Bench boost makes selling both goalkeepers worthwhile in the first week.
+    solver = excluded_teams_solver(
+        [[300, 0], [300, 0]],
+        base_points={0: [0, 100]},
+        excluded_team=1,
+        free_transfers=2,
+        planned_chips={1: "bboost"},
+    )
+
+    status, transfers, sales, *_ = solver.solve()
+
+    assert status == 1
+    assert sales[0][0].value() == 1
+    assert transfers[1][0].value() == 0
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "request_model"),
+    [
+        (algorithmService.optimize_squad, OptimizerConstrains),
+        (algorithmService.run_sensitivity_analysis, SensitivityAnalysisRequest),
+    ],
+)
+def test_must_have_from_excluded_team_returns_http_400(
+    monkeypatch, endpoint, request_model
+):
+    squad = Squad()
+    squad.players = dummy_data_init()
+    players = dummy_data_init()
+    players.append(
+        Player(
+            id=16, name="required", position=1, price=5, points=[0],
+            expectedPoints=[Decimal(1)], team_id=6, availability=1,
+        )
+    )
+    monkeypatch.setattr(
+        algorithmService,
+        "_prepare_optimization",
+        lambda *_args: (
+            SimpleNamespace(
+                id=1, lastUpdate=0, transferBudget=100, freeTransfers=1
+            ),
+            players,
+            len(players),
+            create_players_dataframe(players, squad),
+            encode_squad(len(players), squad),
+        ),
+    )
+    constrains = request_model(
+        weeks=1, must_have=[15], cant_have=[], excluded_teams=[6]
+    )
+
+    with pytest.raises(HTTPException) as error:
+        endpoint(constrains, None, None)
+
+    assert error.value.status_code == 400
+    assert "required" in error.value.detail
 
 
