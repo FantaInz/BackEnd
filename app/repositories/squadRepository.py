@@ -46,7 +46,7 @@ def get_live_points(gameweek: int) -> dict[int, int]:
 def calculate_actual_points(picks, live_points):
     return {
         pick["element"]: (
-            live_points[pick["element"]] * pick.get("multiplier", 1)
+            live_points[pick["element"]] * max(pick.get("multiplier", 1), 1)
             if pick["element"] in live_points
             else None
         )

@@ -45,7 +45,7 @@ def test_calculate_actual_points_applies_pick_multipliers():
 
     assert squadRepository.calculate_actual_points(
         picks, {1: 4, 2: 6, 3: 5, 4: 9}
-    ) == {1: 4, 2: 12, 3: 15, 4: 0}
+    ) == {1: 4, 2: 12, 3: 15, 4: 9}
 
 
 def test_squad_schema_includes_live_points_and_gameweek_total():
