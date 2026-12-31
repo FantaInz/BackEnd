@@ -1,3 +1,5 @@
+import logging
+
 from app.models.transfer import Transfer
 from sqlalchemy.orm import Session
 from sqlalchemy import select
@@ -7,6 +9,49 @@ from fastapi import HTTPException
 from app.utils.squadUpdate import get_transfers_info,calculate_free_transfers, update_transfers
 from app.models.user import User
 baseUrl="https://fantasy.premierleague.com/api/"
+logger = logging.getLogger("uvicorn.error")
+
+
+def get_live_points(gameweek: int) -> dict[int, int]:
+    try:
+        response = requests.get(
+            f"{baseUrl}event/{gameweek}/live/", timeout=8
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(
+            payload.get("elements"), list
+        ):
+            raise ValueError("Unexpected FPL live points response.")
+
+        points_by_player = {}
+        for element in payload["elements"]:
+            if not isinstance(element, dict) or not isinstance(
+                element.get("stats"), dict
+            ):
+                raise ValueError("Unexpected FPL live points element.")
+            points_by_player[int(element["id"])] = int(
+                element["stats"]["total_points"]
+            )
+        return points_by_player
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        logger.warning(
+            "Unable to retrieve live points for gameweek %s: %s",
+            gameweek,
+            error,
+        )
+        return {}
+
+
+def calculate_actual_points(picks, live_points):
+    return {
+        pick["element"]: (
+            live_points[pick["element"]] * pick.get("multiplier", 1)
+            if pick["element"] in live_points
+            else None
+        )
+        for pick in picks
+    }
 
 
 def get_pick_captain_ids(picks):
@@ -42,6 +87,9 @@ def update_or_create_squad(squad_id,user:User, db: Session):
 
 
     members = squadResponse["picks"]
+    live_points = get_live_points(gameweek)
+    squad.actual_points_by_id = calculate_actual_points(members, live_points)
+    squad.actual_points_total = squadResponse["entry_history"].get("points")
     captain_id, vice_captain_id = get_pick_captain_ids(members)
     squad.players = []
     pick_positions = {}

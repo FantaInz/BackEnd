@@ -19,6 +19,7 @@ class PlayerSchema(BaseModel):
     team :TeamSchema|None =None
     points: list[int]|None =None
     expectedPoints: list[Decimal]|None =None
+    actual_points: int|None =None
     availability: int|None =None
     has_xmins_override: bool = False
     @classmethod
