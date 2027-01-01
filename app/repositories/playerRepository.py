@@ -196,6 +196,8 @@ def search_players(db: Session, search):
     result = db.execute(stmt)
     players=result.scalars().all()
     cnt=len(players)
+    if search.sort_by:
+        return players, cnt
     return players[search.pageNumber*search.pageSize:(search.pageNumber+1)*search.pageSize],cnt
 
 def get_all_players( db: Session):

@@ -71,8 +71,31 @@ def search_players(
             player_schema.has_xmins_override = bool(
                 adjusted_player.get("has_xmins_override", False)
             )
+        forecasts = player_schema.expectedPoints or []
+        total = round(
+            sum(
+                (value or Decimal("0"))
+                for value in forecasts[
+                    search.startGameweek - 1:
+                    search.startGameweek - 1 + search.rangeGameweek
+                ]
+            ),
+            2,
+        )
+        player_schema.total_predicted_points = float(total)
+        player_schema.points_per_million = (
+            float(round(total / (Decimal(player.price) / 10), 2))
+            if player.price > 0 else 0.0
+        )
         res.players.append(player_schema)
-    res.totalPages=cnt//search.pageSize+1
+    if search.sort_by:
+        res.players.sort(
+            key=lambda player: getattr(player, search.sort_by),
+            reverse=search.sort_order == "desc",
+        )
+        start = search.pageNumber * search.pageSize
+        res.players = res.players[start:start + search.pageSize]
+    res.totalPages = (cnt + search.pageSize - 1) // search.pageSize
     return res
 @router.get("/count",response_model=int)
 def get_player_count(

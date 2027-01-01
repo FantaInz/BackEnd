@@ -2,6 +2,7 @@ import decimal
 from app.views.team import TeamSchema
 from pydantic import BaseModel,Field
 from decimal import Decimal
+from typing import Literal
 from app.models.player import Player
 position_dict={
     1:"Goalkeeper",
@@ -22,6 +23,8 @@ class PlayerSchema(BaseModel):
     actual_points: int|None =None
     availability: int|None =None
     has_xmins_override: bool = False
+    total_predicted_points: float | None = None
+    points_per_million: float | None = None
     @classmethod
     def from_model(cls,model:Player)->"PlayerSchema":
         return PlayerSchema(
@@ -52,6 +55,10 @@ class PlayerSearch(BaseModel):
     sortName:str|None=None
     pageSize: int=Field(10,ge=1)
     pageNumber: int=Field(0,ge=0)
+    startGameweek: int = Field(1, ge=1, le=38, description="First gameweek of the prediction range")
+    rangeGameweek: int = Field(5, ge=1, le=38, description="Number of gameweeks in the prediction range")
+    sort_by: Literal["total_predicted_points", "points_per_million"] | None = None
+    sort_order: Literal["asc", "desc"] = "desc"
 class SearchResult(BaseModel):
     players: list[PlayerSchema]=[]
     totalPages: int|None=None
